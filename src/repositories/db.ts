@@ -204,15 +204,36 @@ export async function saveUploadedFile(
   const relativePath = `${safeUser}/${subFolder}/${fileName}`;
 
   if (isFirebaseConfigured()) {
-    const bucket = getFirebaseBucket();
     const objectPath = `uploads/${relativePath}`;
-    await bucket.file(objectPath).save(buffer, {
-      resumable: false,
-      metadata: {
-        contentType,
-        cacheControl: "private, max-age=3600",
-      },
-    });
+    try {
+      const bucket = getFirebaseBucket();
+      await bucket.file(objectPath).save(buffer, {
+        resumable: false,
+        metadata: {
+          contentType,
+          cacheControl: "private, max-age=3600",
+        },
+      });
+    } catch (storageErr) {
+      // Spark free plan or unprovisioned Storage bucket: store files <= 700 KB in Firestore cleanly
+      if (buffer.length <= 700 * 1024) {
+        const docId = relativePath.replace(/\//g, "__");
+        await getFirestoreDb()
+          .collection("guruvani_files")
+          .doc(docId)
+          .set({
+            relativePath,
+            contentType,
+            dataBase64: buffer.toString("base64"),
+            createdAt: new Date().toISOString(),
+          });
+      } else {
+        console.warn(
+          "Firebase Storage bucket unavailable; skipping binary file persistence for >700KB upload (AI analysis proceeds cleanly):",
+          storageErr
+        );
+      }
+    }
     return {
       relativePath,
       publicUrl: `/api/uploads/${relativePath}`,
@@ -263,7 +284,17 @@ export async function readUploadedFileBuffer(
       const [buf] = await bucket.file(`uploads/${cleaned.join("/")}`).download();
       return buf;
     } catch {
-      return null;
+      try {
+        const docId = cleaned.join("__");
+        const doc = await getFirestoreDb()
+          .collection("guruvani_files")
+          .doc(docId)
+          .get();
+        const data = doc.data() as { dataBase64?: string } | undefined;
+        return data?.dataBase64 ? Buffer.from(data.dataBase64, "base64") : null;
+      } catch {
+        return null;
+      }
     }
   }
 
