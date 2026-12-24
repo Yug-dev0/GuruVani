@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "firebase": "^13.5.1",
     "firebase-admin": "^14.7.0",
     "lucide-react": "^0.511.0",
     "msedge-tts": "^2.1.1",

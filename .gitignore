@@ -5,6 +5,8 @@ build/
 next-env.d.ts
 .DS_Store
 *.tsbuildinfo
+.agents/
+skills-lock.json
 .env*.local
 *firebase-adminsdk*.json
 service-account*.json
