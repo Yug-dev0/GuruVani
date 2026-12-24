@@ -1,0 +1,11 @@
+node_modules/
+.next/
+out/
+build/
+next-env.d.ts
+.DS_Store
+*.tsbuildinfo
+.env*.local
+*firebase-adminsdk*.json
+service-account*.json
+data/

@@ -1,0 +1,277 @@
+import fs from "fs/promises";
+import path from "path";
+import crypto from "crypto";
+import { SanskritDbSchema } from "@/domain/types";
+import { buildSeedDatabase } from "@/domain/seedData";
+import {
+  getFirebaseBucket,
+  getFirestoreDb,
+  isFirebaseConfigured,
+  stripUndefined,
+} from "@/lib/firebaseAdmin";
+import { detectVerifiedUploadType } from "@/lib/fileValidation";
+
+const DATA_DIR = path.join(process.cwd(), "data");
+const DB_PATH = path.join(DATA_DIR, "sanskrit-db.json");
+const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
+
+const COLLECTION_KEYS: Array<keyof SanskritDbSchema> = [
+  "users",
+  "sessions",
+  "chapters",
+  "tests",
+  "homework",
+  "tracker",
+  "notifications",
+  "voiceSessions",
+];
+
+let writeQueue: Promise<unknown> = Promise.resolve();
+
+function assertStorageAvailable(): void {
+  if (!isFirebaseConfigured() && process.env.VERCEL === "1") {
+    throw new Error(
+      "Firebase database credentials are not configured on Vercel. Add FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in Vercel Environment Variables."
+    );
+  }
+}
+
+async function ensureDirs(): Promise<void> {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.mkdir(UPLOADS_DIR, { recursive: true });
+}
+
+function emptySchema(): SanskritDbSchema {
+  return {
+    users: [],
+    sessions: [],
+    chapters: [],
+    tests: [],
+    homework: [],
+    tracker: [],
+    notifications: [],
+    voiceSessions: [],
+  };
+}
+
+function shouldSeedDemoUser(): boolean {
+  return (
+    process.env.VERCEL_ENV !== "production" ||
+    process.env.ENABLE_DEMO_LOGIN === "true"
+  );
+}
+
+async function readDbFromFirestore(): Promise<SanskritDbSchema> {
+  const db = getFirestoreDb();
+  const snapshots = await Promise.all(
+    COLLECTION_KEYS.map((key) => db.collection(`guruvani_${key}`).get())
+  );
+
+  const schema = emptySchema();
+  COLLECTION_KEYS.forEach((key, idx) => {
+    const items = snapshots[idx].docs.map((d) => d.data());
+    (schema[key] as unknown[]) = items;
+  });
+
+  if (schema.users.length === 0 && shouldSeedDemoUser()) {
+    const seeded = buildSeedDatabase();
+    await syncDbDiffToFirestore(emptySchema(), seeded);
+    return seeded;
+  }
+
+  return schema;
+}
+
+async function syncDbDiffToFirestore(
+  before: SanskritDbSchema,
+  after: SanskritDbSchema
+): Promise<void> {
+  const db = getFirestoreDb();
+  const ops: Array<
+    | { type: "set"; collection: string; id: string; data: unknown }
+    | { type: "delete"; collection: string; id: string }
+  > = [];
+
+  for (const key of COLLECTION_KEYS) {
+    const colName = `guruvani_${key}`;
+    const prevMap = new Map<string, string>();
+    for (const item of before[key] as Array<{ id: string }>) {
+      prevMap.set(item.id, JSON.stringify(stripUndefined(item)));
+    }
+
+    const nextIds = new Set<string>();
+    for (const item of after[key] as Array<{ id: string }>) {
+      nextIds.add(item.id);
+      const cleaned = stripUndefined(item);
+      const serialized = JSON.stringify(cleaned);
+      if (prevMap.get(item.id) !== serialized) {
+        ops.push({ type: "set", collection: colName, id: item.id, data: cleaned });
+      }
+    }
+
+    for (const prevId of prevMap.keys()) {
+      if (!nextIds.has(prevId)) {
+        ops.push({ type: "delete", collection: colName, id: prevId });
+      }
+    }
+  }
+
+  // Firestore batches support up to 500 operations per commit
+  for (let i = 0; i < ops.length; i += 400) {
+    const batch = db.batch();
+    for (const op of ops.slice(i, i + 400)) {
+      const ref = db.collection(op.collection).doc(op.id);
+      if (op.type === "set") {
+        batch.set(ref, op.data as Record<string, unknown>);
+      } else {
+        batch.delete(ref);
+      }
+    }
+    await batch.commit();
+  }
+}
+
+export async function readDb(): Promise<SanskritDbSchema> {
+  assertStorageAvailable();
+
+  if (isFirebaseConfigured()) {
+    return readDbFromFirestore();
+  }
+
+  await ensureDirs();
+  try {
+    const raw = await fs.readFile(DB_PATH, "utf-8");
+    const parsed = JSON.parse(raw) as Partial<SanskritDbSchema>;
+    return {
+      users: parsed.users ?? [],
+      sessions: parsed.sessions ?? [],
+      chapters: parsed.chapters ?? [],
+      tests: parsed.tests ?? [],
+      homework: parsed.homework ?? [],
+      tracker: parsed.tracker ?? [],
+      notifications: parsed.notifications ?? [],
+      voiceSessions: parsed.voiceSessions ?? [],
+    };
+  } catch {
+    const seeded = shouldSeedDemoUser() ? buildSeedDatabase() : emptySchema();
+    await atomicWriteDb(seeded);
+    return seeded;
+  }
+}
+
+async function atomicWriteDb(data: SanskritDbSchema): Promise<void> {
+  await ensureDirs();
+  const tmpPath = `${DB_PATH}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmpPath, JSON.stringify(data, null, 2), "utf-8");
+  await fs.rename(tmpPath, DB_PATH);
+}
+
+export function withDbWrite<T>(
+  mutator: (db: SanskritDbSchema) => Promise<T> | T
+): Promise<T> {
+  const run = writeQueue.then(async () => {
+    const before = await readDb();
+    const draft = structuredClone(before);
+    const result = await mutator(draft);
+    if (isFirebaseConfigured()) {
+      await syncDbDiffToFirestore(before, draft);
+    } else {
+      await atomicWriteDb(draft);
+    }
+    return result;
+  });
+  writeQueue = run.catch(() => undefined);
+  return run;
+}
+
+export async function saveUploadedFile(
+  userId: string,
+  subFolder: "chapters" | "homework",
+  originalName: string,
+  buffer: Buffer
+): Promise<{ relativePath: string; publicUrl: string; absolutePath: string }> {
+  assertStorageAvailable();
+
+  const safeUser = userId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const verified = detectVerifiedUploadType(buffer, ["pdf", "image"]);
+  const fallbackExt =
+    path.extname(originalName).toLowerCase().replace(/[^a-z0-9.]/g, "") ||
+    ".bin";
+  const safeExt = verified?.ext ?? fallbackExt;
+  const contentType = verified?.mime ?? "application/octet-stream";
+
+  const fileName = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${safeExt}`;
+  const relativePath = `${safeUser}/${subFolder}/${fileName}`;
+
+  if (isFirebaseConfigured()) {
+    const bucket = getFirebaseBucket();
+    const objectPath = `uploads/${relativePath}`;
+    await bucket.file(objectPath).save(buffer, {
+      resumable: false,
+      metadata: {
+        contentType,
+        cacheControl: "private, max-age=3600",
+      },
+    });
+    return {
+      relativePath,
+      publicUrl: `/api/uploads/${relativePath}`,
+      absolutePath: objectPath,
+    };
+  }
+
+  await ensureDirs();
+  const targetDir = path.join(UPLOADS_DIR, safeUser, subFolder);
+  await fs.mkdir(targetDir, { recursive: true });
+  const absolutePath = path.join(targetDir, fileName);
+  await fs.writeFile(absolutePath, buffer);
+  return {
+    relativePath,
+    publicUrl: `/api/uploads/${relativePath}`,
+    absolutePath,
+  };
+}
+
+export function resolveUploadPath(segments: string[]): string | null {
+  const cleaned = segments.filter(
+    (s) => s && s !== "." && s !== ".." && !s.includes("\\")
+  );
+  if (cleaned.length !== segments.length || cleaned.length === 0) return null;
+  const resolved = path.resolve(UPLOADS_DIR, ...cleaned);
+  if (!resolved.startsWith(path.resolve(UPLOADS_DIR) + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
+
+export async function readUploadedFileBuffer(
+  segments: string[]
+): Promise<Buffer | null> {
+  const cleaned = segments.filter(
+    (s) =>
+      s &&
+      s !== "." &&
+      s !== ".." &&
+      !s.includes("\\") &&
+      !s.includes("\0")
+  );
+  if (cleaned.length !== segments.length || cleaned.length === 0) return null;
+
+  if (isFirebaseConfigured()) {
+    try {
+      const bucket = getFirebaseBucket();
+      const [buf] = await bucket.file(`uploads/${cleaned.join("/")}`).download();
+      return buf;
+    } catch {
+      return null;
+    }
+  }
+
+  const absPath = resolveUploadPath(cleaned);
+  if (!absPath) return null;
+  try {
+    return await fs.readFile(/*turbopackIgnore: true*/ absPath);
+  } catch {
+    return null;
+  }
+}

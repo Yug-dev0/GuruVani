@@ -1,0 +1,159 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #f7f6f2;
+  --bg-card: #ffffff;
+  --bg-subtle: #f1efea;
+  --ink-primary: #1f2421;
+  --ink-secondary: #5c635e;
+  --accent-primary: #2f5249;
+  --accent-primary-hover: #244039;
+  --accent-tint: #ecf2f0;
+  --accent-muted: #6d5b4b;
+  --border-hairline: #e4e2dc;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans), var(--font-devanagari), system-ui, sans-serif;
+}
+
+.font-serif-display {
+  font-family: var(--font-serif), var(--font-devanagari), Georgia, serif;
+}
+
+.font-devanagari {
+  font-family: var(--font-sanskrit-serif), var(--font-devanagari), var(--font-sans), serif;
+}
+
+.manuscript-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 1px 3px rgba(31, 36, 33, 0.04);
+}
+
+.calm-primary-btn {
+  background-color: var(--accent-primary);
+  color: #ffffff;
+  transition: background-color 200ms ease, transform 200ms ease, box-shadow 200ms ease;
+}
+
+.calm-primary-btn:hover {
+  background-color: var(--accent-primary-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px -6px rgba(47, 82, 73, 0.35);
+}
+
+/* Meditative Calm Motion (Still Om + Rotating Sacred Rings) */
+@keyframes spinRingSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes spinRingReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes auraBreathe {
+  0%,
+  100% {
+    transform: scale(0.95);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.9;
+  }
+}
+
+@keyframes floatGentle {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes floatSlow {
+  0%,
+  100% {
+    transform: translateY(0px) translateX(0px);
+  }
+  50% {
+    transform: translateY(-5px) translateX(3px);
+  }
+}
+
+@keyframes marqueeCalm {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes marqueeCalmReverse {
+  0% {
+    transform: translateX(-50%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}
+
+.animate-aura-breathe {
+  animation: auraBreathe 5.5s ease-in-out infinite;
+}
+
+.animate-ring-cw-slow {
+  transform-origin: 100px 100px;
+  animation: spinRingSlow 46s linear infinite;
+}
+
+.animate-ring-ccw-med {
+  transform-origin: 100px 100px;
+  animation: spinRingReverse 34s linear infinite;
+}
+
+.animate-ring-cw-inner {
+  transform-origin: 100px 100px;
+  animation: spinRingSlow 24s linear infinite;
+}
+
+.animate-float-gentle {
+  animation: floatGentle 6s ease-in-out infinite;
+}
+
+.animate-float-slow {
+  animation: floatSlow 7.5s ease-in-out infinite;
+}
+
+.animate-marquee-calm {
+  display: flex;
+  width: max-content;
+  animation: marqueeCalm 42s linear infinite;
+}
+
+.animate-marquee-calm-reverse {
+  display: flex;
+  width: max-content;
+  animation: marqueeCalmReverse 48s linear infinite;
+}
+
+.animate-marquee-calm:hover,
+.animate-marquee-calm-reverse:hover {
+  animation-play-state: paused;
+}

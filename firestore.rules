@@ -1,0 +1,13 @@
+rules_version = '2';
+
+// Zero-trust Firestore rules:
+// All database reads & writes go exclusively through GuruVani's authenticated
+// Next.js API routes via Firebase Admin SDK (which bypasses client rules safely).
+// Direct browser/unauthenticated Firestore access is 100% blocked.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
