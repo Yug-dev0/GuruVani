@@ -333,9 +333,7 @@ export async function invokeMultimodalAi(
       } else if (custom.provider === "groq") {
         const model =
           custom.model ||
-          (hasImage
-            ? "meta-llama/llama-4-scout-17b-16e-instruct"
-            : "llama-3.3-70b-versatile");
+          (hasImage ? "qwen/qwen3.8-27b" : "openai/gpt-oss-120b");
         const res = await tryOpenAiPool({
           poolName: "custom-groq",
           keys: [custom.apiKey],
@@ -397,19 +395,21 @@ export async function invokeMultimodalAi(
 
     // 3. Groq API Key Pool (round-robin rotation + automatic 429 cooldown failover)
     if (pools.groqKeys.length > 0) {
-      const groqModel = hasImage
-        ? "meta-llama/llama-4-scout-17b-16e-instruct"
-        : "llama-3.3-70b-versatile";
-      const res = await tryOpenAiPool({
-        poolName: "groq",
-        keys: pools.groqKeys,
-        endpoint: "https://api.groq.com/openai/v1/chat/completions",
-        model: groqModel,
-        engineLabel: "Groq",
-        input,
-        useJsonFormat: wantsJson && !hasImage,
-      });
-      if (res) return res;
+      const groqModels = hasImage
+        ? ["qwen/qwen3.8-27b"]
+        : ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
+      for (const groqModel of groqModels) {
+        const res = await tryOpenAiPool({
+          poolName: "groq",
+          keys: pools.groqKeys,
+          endpoint: "https://api.groq.com/openai/v1/chat/completions",
+          model: groqModel,
+          engineLabel: "Groq",
+          input,
+          useJsonFormat: wantsJson && !hasImage,
+        });
+        if (res) return res;
+      }
     }
 
     // 4. xAI Grok API Key Pool
