@@ -394,11 +394,11 @@ export async function invokeMultimodalAi(
       if (res) return res;
     }
 
-    // 3. Groq API Key Pool (round-robin rotation + automatic 429 cooldown failover)
+    // 3. Groq API Key Pool (all configured keys rotated with automatic quota/429 failover)
     if (pools.groqKeys.length > 0) {
       const groqModels = hasImage
         ? ["qwen/qwen3.8-27b"]
-        : ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
+        : ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
       for (const groqModel of groqModels) {
         const res = await tryOpenAiPool({
           poolName: "groq",
@@ -1985,8 +1985,8 @@ Rules:
       ? [params.user.aiApiKey.trim(), ...pools.groqKeys]
       : pools.groqKeys;
 
-  for (const key of selectRotatedKeys("groq-whisper", groqWhisperKeys)) {
-    for (const whisperModel of ["whisper-large-v3-turbo", "whisper-large-v3"]) {
+  for (const whisperModel of ["whisper-large-v3-turbo", "whisper-large-v3"]) {
+    for (const key of selectRotatedKeys("groq-whisper", groqWhisperKeys)) {
       try {
         const fd = new FormData();
         const baseMime = params.mimeType.split(";")[0].trim() || "audio/webm";
@@ -2024,7 +2024,11 @@ Rules:
             return { transcript: text, engine: `Groq (${whisperModel})` };
           }
         } else {
-          markKeyCooldownIfRateLimited(key, new Error(`HTTP ${wRes.status}`));
+          const errBody = await wRes.text().catch(() => "");
+          markKeyCooldownIfRateLimited(
+            key,
+            new Error(`HTTP ${wRes.status}: ${errBody.slice(0, 160)}`)
+          );
         }
       } catch (err) {
         markKeyCooldownIfRateLimited(key, err);

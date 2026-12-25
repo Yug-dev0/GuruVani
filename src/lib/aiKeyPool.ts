@@ -88,7 +88,18 @@ export function markKeyCooldownIfRateLimited(
   cooldownMs = 60_000
 ): void {
   const msg = err instanceof Error ? err.message : String(err);
-  if (/\b(429|402|503|quota|rate.?limit|resource_exhausted)\b/i.test(msg)) {
-    keyCooldownUntil.set(apiKey, Date.now() + cooldownMs);
+  if (
+    /\b(401|402|403|429|503|quota|rate.?limit|resource_exhausted|exceeded|tokens per day|requests per day|invalid_api_key)\b/i.test(
+      msg
+    )
+  ) {
+    const isLongQuota =
+      /\b(401|402|403|tokens per day|requests per day|daily|invalid_api_key)\b/i.test(
+        msg
+      );
+    keyCooldownUntil.set(
+      apiKey,
+      Date.now() + (isLongQuota ? Math.max(cooldownMs, 300_000) : cooldownMs)
+    );
   }
 }
