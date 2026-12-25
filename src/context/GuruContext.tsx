@@ -7,7 +7,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   LessonNotification,
   PublicUser,
@@ -36,7 +36,6 @@ export function GuruProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguageState] = useState<TeachingLanguage>("en");
   const [notifications, setNotifications] = useState<LessonNotification[]>([]);
   const pathname = usePathname();
-  const router = useRouter();
 
   const refreshNotifications = useCallback(async () => {
     try {
@@ -198,9 +197,8 @@ export function GuruProvider({ children }: { children: React.ReactNode }) {
     await fetch("/api/auth/logout", { method: "POST" });
     setUser(null);
     setNotifications([]);
-    router.push("/auth");
-    router.refresh();
-  }, [router]);
+    window.location.assign("/auth");
+  }, []);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 

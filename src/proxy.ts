@@ -100,15 +100,33 @@ export function proxy(request: NextRequest) {
   const rawCookie = request.cookies.get(SESSION_COOKIE_NAME)?.value;
   const validSessionId = verifySessionToken(rawCookie);
   if (!validSessionId) {
+    const isPrefetch =
+      request.headers.get("next-router-prefetch") === "1" ||
+      request.headers.get("purpose") === "prefetch";
+    if (isPrefetch) {
+      const prefetchRes = new NextResponse(null, { status: 401 });
+      prefetchRes.headers.set(
+        "Cache-Control",
+        "no-store, private, must-revalidate"
+      );
+      prefetchRes.headers.set("Vary", "Cookie");
+      return withSecurityHeaders(prefetchRes);
+    }
+
     const url = new URL("/auth", request.url);
     const res = NextResponse.redirect(url);
+    res.headers.set("Cache-Control", "no-store, private, must-revalidate");
+    res.headers.set("Vary", "Cookie");
     if (rawCookie) {
       res.cookies.delete(SESSION_COOKIE_NAME);
     }
     return withSecurityHeaders(res);
   }
 
-  return withSecurityHeaders(NextResponse.next());
+  const res = NextResponse.next();
+  res.headers.set("Cache-Control", "no-store, private, must-revalidate");
+  res.headers.set("Vary", "Cookie");
+  return withSecurityHeaders(res);
 }
 
 export const config = {

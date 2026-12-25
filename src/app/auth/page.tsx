@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   BookOpenCheck,
@@ -14,7 +13,6 @@ import { SanskritLevel, TeachingLanguage } from "@/domain/types";
 import { useGuru } from "@/context/GuruContext";
 
 export default function AuthPage() {
-  const router = useRouter();
   const { refreshUser } = useGuru();
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [name, setName] = useState("");
@@ -51,8 +49,7 @@ export default function AuthPage() {
       }
 
       await refreshUser();
-      router.push("/");
-      router.refresh();
+      window.location.assign("/");
     } catch {
       setError("Network error while authenticating. Please try again.");
     } finally {
@@ -78,8 +75,7 @@ export default function AuthPage() {
         return;
       }
       await refreshUser();
-      router.push("/");
-      router.refresh();
+      window.location.assign("/");
     } catch {
       setError("Unable to reach authentication server.");
     } finally {

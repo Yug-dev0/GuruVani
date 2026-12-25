@@ -82,13 +82,13 @@ const NAV_ITEMS = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { user, loadingUser, language, setLanguage, signOut } = useGuru();
+  const { user, language, setLanguage, signOut } = useGuru();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const isStandaloneView =
     pathname.startsWith("/auth") ||
     pathname.startsWith("/welcome") ||
-    (pathname === "/" && !loadingUser && !user);
+    (pathname === "/" && !user);
 
   if (isStandaloneView) {
     return <>{children}</>;
@@ -127,6 +127,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={false}
                 className={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
                   active
                     ? "bg-[#ecf2f0] font-semibold text-[#2f5249]"
@@ -198,6 +199,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     key={item.href}
                     href={item.href}
+                    prefetch={false}
                     onClick={() => setMobileOpen(false)}
                     className={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium ${
                       active
