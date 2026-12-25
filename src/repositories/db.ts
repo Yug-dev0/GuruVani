@@ -9,6 +9,12 @@ import {
   isFirebaseConfigured,
   stripUndefined,
 } from "@/lib/firebaseAdmin";
+import {
+  ensurePostgresSchema,
+  getPostgresPool,
+  isPostgresConfigured,
+  withPostgresTx,
+} from "@/lib/postgresDb";
 import { detectVerifiedUploadType } from "@/lib/fileValidation";
 
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -29,10 +35,66 @@ const COLLECTION_KEYS: Array<keyof SanskritDbSchema> = [
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 function assertStorageAvailable(): void {
-  if (!isFirebaseConfigured() && process.env.VERCEL === "1") {
+  if (
+    !isPostgresConfigured() &&
+    !isFirebaseConfigured() &&
+    process.env.VERCEL === "1"
+  ) {
     throw new Error(
-      "Firebase database credentials are not configured on Vercel. Add FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in Vercel Environment Variables."
+      "Database credentials are not configured on Vercel. Add Postgres (DATABASE_URL) or Firebase credentials in Vercel Environment Variables."
     );
+  }
+}
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const docReadCache = new Map<string, CacheEntry<unknown>>();
+const userListCache = new Map<string, CacheEntry<unknown[]>>();
+
+function getCachedValue<T>(
+  cache: Map<string, CacheEntry<T>>,
+  key: string
+): T | undefined {
+  const hit = cache.get(key);
+  if (!hit) return undefined;
+  if (hit.expiresAt <= Date.now()) {
+    cache.delete(key);
+    return undefined;
+  }
+  return structuredClone(hit.value);
+}
+
+function setCachedValue<T>(
+  cache: Map<string, CacheEntry<T>>,
+  key: string,
+  value: T,
+  ttlMs: number
+): void {
+  if (cache.size > 4000) {
+    cache.clear();
+  }
+  cache.set(key, { value: structuredClone(value), expiresAt: Date.now() + ttlMs });
+}
+
+export function invalidateDbCache(
+  collectionKey: keyof SanskritDbSchema,
+  id?: string,
+  userId?: string
+): void {
+  if (id) {
+    docReadCache.delete(`${collectionKey}:${id}`);
+  }
+  if (userId) {
+    userListCache.delete(`${collectionKey}:userId:${userId}`);
+  } else {
+    for (const k of userListCache.keys()) {
+      if (k.startsWith(`${collectionKey}:`)) {
+        userListCache.delete(k);
+      }
+    }
   }
 }
 
@@ -192,7 +254,38 @@ export async function queryCollectionWhere<T>(
 ): Promise<T[]> {
   assertStorageAvailable();
 
-  if (isFirebaseConfigured()) {
+  const cacheKey =
+    limitCount === undefined ? `${collectionKey}:${field}:${value}` : "";
+  if (cacheKey && field === "userId") {
+    const cached = getCachedValue(userListCache, cacheKey);
+    if (cached) return cached as T[];
+  }
+
+  let results: T[];
+  if (isPostgresConfigured()) {
+    await ensurePostgresSchema();
+    const pool = getPostgresPool();
+    const limitClause = limitCount !== undefined ? ` LIMIT ${Math.max(1, limitCount)}` : "";
+    if (field === "userId") {
+      const { rows } = await pool.query<{ data: T }>(
+        `SELECT data FROM guruvani_records WHERE collection = $1 AND user_id = $2${limitClause}`,
+        [collectionKey, value]
+      );
+      results = rows.map((r) => r.data);
+    } else if (field === "email") {
+      const { rows } = await pool.query<{ data: T }>(
+        `SELECT data FROM guruvani_records WHERE collection = $1 AND email = $2${limitClause}`,
+        [collectionKey, value]
+      );
+      results = rows.map((r) => r.data);
+    } else {
+      const { rows } = await pool.query<{ data: T }>(
+        `SELECT data FROM guruvani_records WHERE collection = $1 AND data ->> $2 = $3${limitClause}`,
+        [collectionKey, field, value]
+      );
+      results = rows.map((r) => r.data);
+    }
+  } else if (isFirebaseConfigured()) {
     let query = getFirestoreDb()
       .collection(`guruvani_${collectionKey}`)
       .where(field, "==", value);
@@ -200,14 +293,19 @@ export async function queryCollectionWhere<T>(
       query = query.limit(limitCount);
     }
     const snap = await query.get();
-    return snap.docs.map((d) => d.data() as T);
+    results = snap.docs.map((d) => d.data() as T);
+  } else {
+    const db = await readDb();
+    const list = (db[collectionKey] as unknown as Array<Record<string, unknown>>).filter(
+      (item) => item[field] === value
+    ) as unknown as T[];
+    results = limitCount !== undefined ? list.slice(0, limitCount) : list;
   }
 
-  const db = await readDb();
-  const list = (db[collectionKey] as unknown as Array<Record<string, unknown>>).filter(
-    (item) => item[field] === value
-  ) as unknown as T[];
-  return limitCount !== undefined ? list.slice(0, limitCount) : list;
+  if (cacheKey && field === "userId") {
+    setCachedValue(userListCache, cacheKey, results as unknown[], 15_000);
+  }
+  return results;
 }
 
 export async function queryDocsByUser<T>(
@@ -223,20 +321,39 @@ export async function getDocById<T>(
 ): Promise<T | null> {
   assertStorageAvailable();
 
-  if (isFirebaseConfigured()) {
+  const shouldCache = collectionKey === "sessions" || collectionKey === "users";
+  const cacheKey = `${collectionKey}:${id}`;
+  if (shouldCache) {
+    const cached = getCachedValue(docReadCache, cacheKey);
+    if (cached !== undefined) return cached as T | null;
+  }
+
+  let docVal: T | null = null;
+  if (isPostgresConfigured()) {
+    await ensurePostgresSchema();
+    const { rows } = await getPostgresPool().query<{ data: T }>(
+      `SELECT data FROM guruvani_records WHERE collection = $1 AND id = $2 LIMIT 1`,
+      [collectionKey, id]
+    );
+    docVal = rows[0]?.data ?? null;
+  } else if (isFirebaseConfigured()) {
     const doc = await getFirestoreDb()
       .collection(`guruvani_${collectionKey}`)
       .doc(id)
       .get();
-    return doc.exists ? (doc.data() as T) : null;
+    docVal = doc.exists ? (doc.data() as T) : null;
+  } else {
+    const db = await readDb();
+    docVal =
+      (db[collectionKey] as unknown as Array<T & { id: string }>).find(
+        (d) => d.id === id
+      ) ?? null;
   }
 
-  const db = await readDb();
-  return (
-    (db[collectionKey] as unknown as Array<T & { id: string }>).find(
-      (d) => d.id === id
-    ) ?? null
-  );
+  if (shouldCache && docVal) {
+    setCachedValue(docReadCache, cacheKey, docVal, 45_000);
+  }
+  return docVal;
 }
 
 export async function setDocById<T extends { id: string }>(
@@ -245,6 +362,27 @@ export async function setDocById<T extends { id: string }>(
   localPrepend = false
 ): Promise<T> {
   assertStorageAvailable();
+  const rec = doc as unknown as { userId?: string; email?: string };
+  invalidateDbCache(collectionKey, doc.id, rec.userId);
+
+  if (isPostgresConfigured()) {
+    await ensurePostgresSchema();
+    const cleaned = stripUndefined(doc);
+    await getPostgresPool().query(
+      `INSERT INTO guruvani_records (collection, id, user_id, email, data, updated_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
+       ON CONFLICT (collection, id)
+       DO UPDATE SET user_id = EXCLUDED.user_id, email = EXCLUDED.email, data = EXCLUDED.data, updated_at = NOW()`,
+      [
+        collectionKey,
+        doc.id,
+        rec.userId ?? null,
+        rec.email ? rec.email.toLowerCase() : null,
+        JSON.stringify(cleaned),
+      ]
+    );
+    return doc;
+  }
 
   if (isFirebaseConfigured()) {
     await getFirestoreDb()
@@ -275,17 +413,49 @@ export async function mutateDocById<T extends { id: string }>(
 ): Promise<T | null> {
   assertStorageAvailable();
 
+  if (isPostgresConfigured()) {
+    const updated = await withPostgresTx(async (client) => {
+      const { rows } = await client.query<{ data: T }>(
+        `SELECT data FROM guruvani_records WHERE collection = $1 AND id = $2 FOR UPDATE`,
+        [collectionKey, id]
+      );
+      if (!rows[0]) return null;
+      const next = mutator(structuredClone(rows[0].data));
+      if (!next) return null;
+      const rec = next as unknown as { userId?: string; email?: string };
+      await client.query(
+        `UPDATE guruvani_records
+         SET user_id = $3, email = $4, data = $5::jsonb, updated_at = NOW()
+         WHERE collection = $1 AND id = $2`,
+        [
+          collectionKey,
+          id,
+          rec.userId ?? null,
+          rec.email ? rec.email.toLowerCase() : null,
+          JSON.stringify(stripUndefined(next)),
+        ]
+      );
+      return next;
+    });
+    const rec = updated as unknown as { userId?: string } | null;
+    invalidateDbCache(collectionKey, id, rec?.userId);
+    return updated;
+  }
+
   if (isFirebaseConfigured()) {
     const db = getFirestoreDb();
     const ref = db.collection(`guruvani_${collectionKey}`).doc(id);
-    return db.runTransaction(async (tx) => {
+    const updated = await db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists) return null;
-      const updated = mutator(structuredClone(snap.data() as T));
-      if (!updated) return null;
-      tx.set(ref, stripUndefined(updated) as Record<string, unknown>);
-      return updated;
+      const next = mutator(structuredClone(snap.data() as T));
+      if (!next) return null;
+      tx.set(ref, stripUndefined(next) as Record<string, unknown>);
+      return next;
     });
+    const rec = updated as unknown as { userId?: string } | null;
+    invalidateDbCache(collectionKey, id, rec?.userId);
+    return updated;
   }
 
   return withDbWrite((db) => {
@@ -295,6 +465,8 @@ export async function mutateDocById<T extends { id: string }>(
     const updated = mutator(list[idx]);
     if (!updated) return null;
     list[idx] = updated;
+    const rec = updated as unknown as { userId?: string };
+    invalidateDbCache(collectionKey, id, rec.userId);
     return updated;
   });
 }
@@ -304,6 +476,16 @@ export async function deleteDocById(
   id: string
 ): Promise<boolean> {
   assertStorageAvailable();
+  invalidateDbCache(collectionKey, id);
+
+  if (isPostgresConfigured()) {
+    await ensurePostgresSchema();
+    const res = await getPostgresPool().query(
+      `DELETE FROM guruvani_records WHERE collection = $1 AND id = $2`,
+      [collectionKey, id]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
 
   if (isFirebaseConfigured()) {
     await getFirestoreDb()
@@ -340,6 +522,25 @@ export async function saveUploadedFile(
 
   const fileName = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${safeExt}`;
   const relativePath = `${safeUser}/${subFolder}/${fileName}`;
+
+  if (isPostgresConfigured()) {
+    if (buffer.length <= 4 * 1024 * 1024) {
+      await ensurePostgresSchema();
+      const docId = relativePath.replace(/\//g, "__");
+      await getPostgresPool().query(
+        `INSERT INTO guruvani_files (doc_id, relative_path, content_type, data_base64)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (doc_id)
+         DO UPDATE SET data_base64 = EXCLUDED.data_base64, content_type = EXCLUDED.content_type`,
+        [docId, relativePath, contentType, buffer.toString("base64")]
+      );
+    }
+    return {
+      relativePath,
+      publicUrl: `/api/uploads/${relativePath}`,
+      absolutePath: `pg:${relativePath}`,
+    };
+  }
 
   if (isFirebaseConfigured()) {
     const objectPath = `uploads/${relativePath}`;
@@ -415,6 +616,22 @@ export async function readUploadedFileBuffer(
       !s.includes("\0")
   );
   if (cleaned.length !== segments.length || cleaned.length === 0) return null;
+
+  if (isPostgresConfigured()) {
+    try {
+      await ensurePostgresSchema();
+      const docId = cleaned.join("__");
+      const { rows } = await getPostgresPool().query<{ data_base64: string }>(
+        `SELECT data_base64 FROM guruvani_files WHERE doc_id = $1 LIMIT 1`,
+        [docId]
+      );
+      return rows[0]?.data_base64
+        ? Buffer.from(rows[0].data_base64, "base64")
+        : null;
+    } catch {
+      return null;
+    }
+  }
 
   if (isFirebaseConfigured()) {
     try {

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServerAiKeyPools } from "@/lib/aiKeyPool";
 import { isFirebaseConfigured } from "@/lib/firebaseAdmin";
+import { isPostgresConfigured } from "@/lib/postgresDb";
 
 export async function GET() {
   const pools = getServerAiKeyPools();
@@ -13,7 +14,11 @@ export async function GET() {
 
   return NextResponse.json({
     ok: true,
-    storage: isFirebaseConfigured() ? "firebase" : "local",
+    storage: isPostgresConfigured()
+      ? "postgres"
+      : isFirebaseConfigured()
+      ? "firebase"
+      : "local",
     aiReady: totalAiKeys > 0,
     pools: {
       gemini: pools.geminiKeys.length,

@@ -9,7 +9,7 @@ import { signInUser } from "@/services/authService";
 export async function POST(request: Request) {
   const ip = extractClientIp(request);
   const ipRateKey = `login:ip:${ip}`;
-  const ipLimit = checkRateLimit(ipRateKey, 12, 15 * 60_000);
+  const ipLimit = checkRateLimit(ipRateKey, 60, 15 * 60_000);
   if (!ipLimit.allowed) {
     return NextResponse.json(
       {

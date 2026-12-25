@@ -269,6 +269,10 @@ async function tryGeminiKeys(
       } catch (err) {
         markKeyCooldownIfRateLimited(key, err);
         console.warn(`Gemini (${m}) attempt failed:`, err);
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/\b(401|402|403|429|quota|rate.?limit|resource_exhausted|API key not valid)\b/i.test(msg)) {
+          break;
+        }
       }
     }
   }

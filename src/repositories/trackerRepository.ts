@@ -1,9 +1,11 @@
 import crypto from "crypto";
 import { LessonNotification, TrackerCategory, TrackerEntry } from "@/domain/types";
 import { getFirestoreDb, isFirebaseConfigured, stripUndefined } from "@/lib/firebaseAdmin";
+import { isPostgresConfigured } from "@/lib/postgresDb";
 import {
   deleteDocById,
   getDocById,
+  invalidateDbCache,
   mutateDocById,
   queryDocsByUser,
   setDocById,
@@ -88,6 +90,20 @@ export async function markNotificationRead(
   userId: string,
   notificationId?: string
 ): Promise<LessonNotification[]> {
+  if (isPostgresConfigured()) {
+    const list = await queryDocsByUser<LessonNotification>("notifications", userId);
+    const toUpdate = list.filter(
+      (n) => !n.read && (!notificationId || n.id === notificationId)
+    );
+    await Promise.all(
+      toUpdate.map((n) => {
+        n.read = true;
+        return setDocById("notifications", n);
+      })
+    );
+    return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
   if (isFirebaseConfigured()) {
     const list = await queryDocsByUser<LessonNotification>("notifications", userId);
     const toUpdate = list.filter(
@@ -104,6 +120,7 @@ export async function markNotificationRead(
         );
       }
       await batch.commit();
+      invalidateDbCache("notifications", undefined, userId);
     }
     return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }

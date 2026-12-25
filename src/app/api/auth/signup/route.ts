@@ -5,7 +5,7 @@ import { checkRateLimit, extractClientIp } from "@/lib/cryptoVault";
 
 export async function POST(request: Request) {
   const ip = extractClientIp(request);
-  const limit = checkRateLimit(`signup:ip:${ip}`, 6, 30 * 60_000);
+  const limit = checkRateLimit(`signup:ip:${ip}`, 30, 15 * 60_000);
   if (!limit.allowed) {
     return NextResponse.json(
       {

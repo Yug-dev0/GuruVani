@@ -8,6 +8,11 @@ import {
   isFirebaseConfigured,
   stripUndefined,
 } from "@/lib/firebaseAdmin";
+import {
+  ensurePostgresSchema,
+  getPostgresPool,
+  isPostgresConfigured,
+} from "@/lib/postgresDb";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const GITA_CACHE_PATH = path.join(DATA_DIR, "gita-cache.json");
@@ -15,6 +20,8 @@ const GITA_CACHE_PATH = path.join(DATA_DIR, "gita-cache.json");
 type GitaCacheSchema = Record<string, GitaParagraph[]>;
 
 let gitaWriteQueue: Promise<unknown> = Promise.resolve();
+let gitaMemoryCache: { data: GitaCacheSchema; expiresAt: number } | null = null;
+const GITA_CACHE_TTL_MS = 10 * 60_000;
 
 /**
  * Extracts numeric verse order from id ("bg-2-47") or verseRef ("श्लोक २.४७" / "1.12").
@@ -69,6 +76,26 @@ export function mergeAndSortGitaVerses(
 }
 
 async function readGitaCache(): Promise<GitaCacheSchema> {
+  if (gitaMemoryCache && gitaMemoryCache.expiresAt > Date.now()) {
+    return structuredClone(gitaMemoryCache.data);
+  }
+
+  if (isPostgresConfigured()) {
+    await ensurePostgresSchema();
+    const { rows } = await getPostgresPool().query<{
+      adhyaya_number: number;
+      verses: GitaParagraph[];
+    }>(`SELECT adhyaya_number, verses FROM guruvani_gita`);
+    const out: GitaCacheSchema = {};
+    for (const row of rows) {
+      if (row.adhyaya_number && Array.isArray(row.verses)) {
+        out[String(row.adhyaya_number)] = row.verses;
+      }
+    }
+    gitaMemoryCache = { data: structuredClone(out), expiresAt: Date.now() + GITA_CACHE_TTL_MS };
+    return out;
+  }
+
   if (isFirebaseConfigured()) {
     const snap = await getFirestoreDb().collection("guruvani_gita").get();
     const out: GitaCacheSchema = {};
@@ -78,6 +105,7 @@ async function readGitaCache(): Promise<GitaCacheSchema> {
         out[String(data.adhyayaNumber)] = data.verses;
       }
     }
+    gitaMemoryCache = { data: structuredClone(out), expiresAt: Date.now() + GITA_CACHE_TTL_MS };
     return out;
   }
 
@@ -121,7 +149,16 @@ export async function getGitaAdhyayaVerses(
   );
 
   let cached: GitaParagraph[] = [];
-  if (isFirebaseConfigured()) {
+  if (gitaMemoryCache && gitaMemoryCache.expiresAt > Date.now()) {
+    cached = gitaMemoryCache.data[String(adhyayaNumber)] ?? [];
+  } else if (isPostgresConfigured()) {
+    await ensurePostgresSchema();
+    const { rows } = await getPostgresPool().query<{ verses: GitaParagraph[] }>(
+      `SELECT verses FROM guruvani_gita WHERE adhyaya_number = $1 LIMIT 1`,
+      [adhyayaNumber]
+    );
+    cached = Array.isArray(rows[0]?.verses) ? rows[0].verses : [];
+  } else if (isFirebaseConfigured()) {
     const doc = await getFirestoreDb()
       .collection("guruvani_gita")
       .doc(`adhyaya-${adhyayaNumber}`)
@@ -157,9 +194,33 @@ export async function saveGitaAdhyayaVerses(
   newVerses: GitaParagraph[]
 ): Promise<GitaParagraph[]> {
   const run = gitaWriteQueue.then(async () => {
+    gitaMemoryCache = null;
     const seedChapter = BHAGAVAD_GITA_LESSONS.find(
       (c) => c.adhyayaNumber === adhyayaNumber
     );
+
+    if (isPostgresConfigured()) {
+      await ensurePostgresSchema();
+      const pool = getPostgresPool();
+      const { rows } = await pool.query<{ verses: GitaParagraph[] }>(
+        `SELECT verses FROM guruvani_gita WHERE adhyaya_number = $1 LIMIT 1`,
+        [adhyayaNumber]
+      );
+      const existingCached = Array.isArray(rows[0]?.verses) ? rows[0].verses : [];
+      const merged = mergeAndSortGitaVerses(adhyayaNumber, [
+        seedChapter?.paragraphs ?? [],
+        existingCached,
+        newVerses,
+      ]);
+      await pool.query(
+        `INSERT INTO guruvani_gita (adhyaya_number, verses, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (adhyaya_number)
+         DO UPDATE SET verses = EXCLUDED.verses, updated_at = NOW()`,
+        [adhyayaNumber, JSON.stringify(stripUndefined(merged))]
+      );
+      return merged;
+    }
 
     if (isFirebaseConfigured()) {
       const ref = getFirestoreDb()
