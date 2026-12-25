@@ -157,10 +157,27 @@ export async function saveGitaAdhyayaVerses(
   newVerses: GitaParagraph[]
 ): Promise<GitaParagraph[]> {
   const run = gitaWriteQueue.then(async () => {
-    const cache = await readGitaCache();
     const seedChapter = BHAGAVAD_GITA_LESSONS.find(
       (c) => c.adhyayaNumber === adhyayaNumber
     );
+
+    if (isFirebaseConfigured()) {
+      const ref = getFirestoreDb()
+        .collection("guruvani_gita")
+        .doc(`adhyaya-${adhyayaNumber}`);
+      const doc = await ref.get();
+      const data = doc.data() as { verses?: GitaParagraph[] } | undefined;
+      const existingCached = Array.isArray(data?.verses) ? data.verses : [];
+      const merged = mergeAndSortGitaVerses(adhyayaNumber, [
+        seedChapter?.paragraphs ?? [],
+        existingCached,
+        newVerses,
+      ]);
+      await ref.set(stripUndefined({ adhyayaNumber, verses: merged }));
+      return merged;
+    }
+
+    const cache = await readGitaCache();
     const merged = mergeAndSortGitaVerses(adhyayaNumber, [
       seedChapter?.paragraphs ?? [],
       cache[String(adhyayaNumber)] ?? [],

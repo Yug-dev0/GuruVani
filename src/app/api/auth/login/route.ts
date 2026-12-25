@@ -44,9 +44,16 @@ export async function POST(request: Request) {
     if (emailKey) clearLoginRateLimit(emailKey);
     return NextResponse.json({ user });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Sign in failed" },
-      { status: 401 }
-    );
+    const message = err instanceof Error ? err.message : "Sign in failed";
+    if (/RESOURCE_EXHAUSTED|Quota exceeded/i.test(message)) {
+      return NextResponse.json(
+        {
+          error:
+            "Firestore daily quota temporarily exceeded on the Firebase Spark plan. Please wait for the daily reset or upgrade to Firebase Blaze.",
+        },
+        { status: 503 }
+      );
+    }
+    return NextResponse.json({ error: message }, { status: 401 });
   }
 }

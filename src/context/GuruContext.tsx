@@ -7,7 +7,6 @@ import React, {
   useEffect,
   useState,
 } from "react";
-import { usePathname } from "next/navigation";
 import {
   LessonNotification,
   PublicUser,
@@ -35,7 +34,6 @@ export function GuruProvider({ children }: { children: React.ReactNode }) {
   const [loadingUser, setLoadingUser] = useState(true);
   const [language, setLanguageState] = useState<TeachingLanguage>("en");
   const [notifications, setNotifications] = useState<LessonNotification[]>([]);
-  const pathname = usePathname();
 
   const refreshNotifications = useCallback(async () => {
     try {
@@ -105,7 +103,7 @@ export function GuruProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [pathname]);
+  }, []);
 
   const setLanguage = useCallback(
     async (lang: TeachingLanguage) => {

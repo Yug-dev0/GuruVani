@@ -1,39 +1,40 @@
 import crypto from "crypto";
 import { Chapter, ChapterSummary, TeachingLanguage } from "@/domain/types";
-import { readDb, withDbWrite } from "./db";
+import {
+  deleteDocById,
+  getDocById,
+  mutateDocById,
+  queryDocsByUser,
+  setDocById,
+} from "./db";
 
 export async function listChaptersByUser(userId: string): Promise<Chapter[]> {
-  const db = await readDb();
-  return db.chapters
-    .filter((c) => c.userId === userId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const chapters = await queryDocsByUser<Chapter>("chapters", userId);
+  return chapters.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function getChapterById(
   userId: string,
   chapterId: string
 ): Promise<Chapter | null> {
-  const db = await readDb();
-  return db.chapters.find((c) => c.id === chapterId && c.userId === userId) ?? null;
+  const chapter = await getDocById<Chapter>("chapters", chapterId);
+  return chapter && chapter.userId === userId ? chapter : null;
 }
 
 export async function createChapter(
   input: Omit<Chapter, "id" | "createdAt">
 ): Promise<Chapter> {
-  return withDbWrite((db) => {
-    const chapter: Chapter = {
-      ...input,
-      id: `chap-${crypto.randomUUID().slice(0, 8)}`,
-      createdAt: new Date().toISOString(),
-    };
-    chapter.lessons = chapter.lessons.map((l, idx) => ({
-      ...l,
-      id: l.id || `less-${chapter.id}-${idx + 1}`,
-      chapterId: chapter.id,
-    }));
-    db.chapters.unshift(chapter);
-    return chapter;
-  });
+  const chapter: Chapter = {
+    ...input,
+    id: `chap-${crypto.randomUUID().slice(0, 8)}`,
+    createdAt: new Date().toISOString(),
+  };
+  chapter.lessons = chapter.lessons.map((l, idx) => ({
+    ...l,
+    id: l.id || `less-${chapter.id}-${idx + 1}`,
+    chapterId: chapter.id,
+  }));
+  return setDocById("chapters", chapter, true);
 }
 
 export async function saveChapterSummary(
@@ -42,9 +43,8 @@ export async function saveChapterSummary(
   language: TeachingLanguage,
   summary: ChapterSummary
 ): Promise<Chapter | null> {
-  return withDbWrite((db) => {
-    const chapter = db.chapters.find((c) => c.id === chapterId && c.userId === userId);
-    if (!chapter) return null;
+  return mutateDocById<Chapter>("chapters", chapterId, (chapter) => {
+    if (chapter.userId !== userId) return null;
     chapter.summaries[language] = summary;
     return chapter;
   });
@@ -56,9 +56,8 @@ export async function toggleLessonCompletion(
   lessonId: string,
   completed: boolean
 ): Promise<Chapter | null> {
-  return withDbWrite((db) => {
-    const chapter = db.chapters.find((c) => c.id === chapterId && c.userId === userId);
-    if (!chapter) return null;
+  return mutateDocById<Chapter>("chapters", chapterId, (chapter) => {
+    if (chapter.userId !== userId) return null;
     const lesson = chapter.lessons.find((l) => l.id === lessonId);
     if (!lesson) return null;
     lesson.completed = completed;
@@ -68,11 +67,9 @@ export async function toggleLessonCompletion(
 }
 
 export async function deleteChapter(userId: string, chapterId: string): Promise<boolean> {
-  return withDbWrite((db) => {
-    const before = db.chapters.length;
-    db.chapters = db.chapters.filter((c) => !(c.id === chapterId && c.userId === userId));
-    return db.chapters.length < before;
-  });
+  const existing = await getChapterById(userId, chapterId);
+  if (!existing) return false;
+  return deleteDocById("chapters", chapterId);
 }
 
 export async function updateChapterDeepAnalysis(
@@ -83,11 +80,8 @@ export async function updateChapterDeepAnalysis(
     "extractedText" | "summaries" | "fullChapterGuide" | "shlokas" | "aiEngineUsed"
   >
 ): Promise<Chapter | null> {
-  return withDbWrite((db) => {
-    const chapter = db.chapters.find(
-      (c) => c.id === chapterId && c.userId === userId
-    );
-    if (!chapter) return null;
+  return mutateDocById<Chapter>("chapters", chapterId, (chapter) => {
+    if (chapter.userId !== userId) return null;
     chapter.extractedText = patch.extractedText;
     chapter.summaries = patch.summaries;
     chapter.fullChapterGuide = patch.fullChapterGuide;

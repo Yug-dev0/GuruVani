@@ -184,6 +184,144 @@ export function withDbWrite<T>(
   return run;
 }
 
+export async function queryCollectionWhere<T>(
+  collectionKey: keyof SanskritDbSchema,
+  field: string,
+  value: string,
+  limitCount?: number
+): Promise<T[]> {
+  assertStorageAvailable();
+
+  if (isFirebaseConfigured()) {
+    let query = getFirestoreDb()
+      .collection(`guruvani_${collectionKey}`)
+      .where(field, "==", value);
+    if (limitCount !== undefined) {
+      query = query.limit(limitCount);
+    }
+    const snap = await query.get();
+    return snap.docs.map((d) => d.data() as T);
+  }
+
+  const db = await readDb();
+  const list = (db[collectionKey] as unknown as Array<Record<string, unknown>>).filter(
+    (item) => item[field] === value
+  ) as unknown as T[];
+  return limitCount !== undefined ? list.slice(0, limitCount) : list;
+}
+
+export async function queryDocsByUser<T>(
+  collectionKey: keyof SanskritDbSchema,
+  userId: string
+): Promise<T[]> {
+  return queryCollectionWhere<T>(collectionKey, "userId", userId);
+}
+
+export async function getDocById<T>(
+  collectionKey: keyof SanskritDbSchema,
+  id: string
+): Promise<T | null> {
+  assertStorageAvailable();
+
+  if (isFirebaseConfigured()) {
+    const doc = await getFirestoreDb()
+      .collection(`guruvani_${collectionKey}`)
+      .doc(id)
+      .get();
+    return doc.exists ? (doc.data() as T) : null;
+  }
+
+  const db = await readDb();
+  return (
+    (db[collectionKey] as unknown as Array<T & { id: string }>).find(
+      (d) => d.id === id
+    ) ?? null
+  );
+}
+
+export async function setDocById<T extends { id: string }>(
+  collectionKey: keyof SanskritDbSchema,
+  doc: T,
+  localPrepend = false
+): Promise<T> {
+  assertStorageAvailable();
+
+  if (isFirebaseConfigured()) {
+    await getFirestoreDb()
+      .collection(`guruvani_${collectionKey}`)
+      .doc(doc.id)
+      .set(stripUndefined(doc) as Record<string, unknown>);
+    return doc;
+  }
+
+  return withDbWrite((db) => {
+    const list = db[collectionKey] as unknown as Array<T>;
+    const idx = list.findIndex((item) => item.id === doc.id);
+    if (idx >= 0) {
+      list[idx] = doc;
+    } else if (localPrepend) {
+      list.unshift(doc);
+    } else {
+      list.push(doc);
+    }
+    return doc;
+  });
+}
+
+export async function mutateDocById<T extends { id: string }>(
+  collectionKey: keyof SanskritDbSchema,
+  id: string,
+  mutator: (doc: T) => T | null
+): Promise<T | null> {
+  assertStorageAvailable();
+
+  if (isFirebaseConfigured()) {
+    const db = getFirestoreDb();
+    const ref = db.collection(`guruvani_${collectionKey}`).doc(id);
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return null;
+      const updated = mutator(structuredClone(snap.data() as T));
+      if (!updated) return null;
+      tx.set(ref, stripUndefined(updated) as Record<string, unknown>);
+      return updated;
+    });
+  }
+
+  return withDbWrite((db) => {
+    const list = db[collectionKey] as unknown as Array<T>;
+    const idx = list.findIndex((item) => item.id === id);
+    if (idx < 0) return null;
+    const updated = mutator(list[idx]);
+    if (!updated) return null;
+    list[idx] = updated;
+    return updated;
+  });
+}
+
+export async function deleteDocById(
+  collectionKey: keyof SanskritDbSchema,
+  id: string
+): Promise<boolean> {
+  assertStorageAvailable();
+
+  if (isFirebaseConfigured()) {
+    await getFirestoreDb()
+      .collection(`guruvani_${collectionKey}`)
+      .doc(id)
+      .delete();
+    return true;
+  }
+
+  return withDbWrite((db) => {
+    const list = db[collectionKey] as Array<{ id: string }>;
+    const idx = list.findIndex((item) => item.id === id);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    return true;
+  });
+}
+
 export async function saveUploadedFile(
   userId: string,
   subFolder: "chapters" | "homework",

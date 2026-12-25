@@ -1,9 +1,15 @@
 import crypto from "crypto";
 import { PublicUser, SessionRecord, UserAccount } from "@/domain/types";
 import { decryptSecret, encryptSecret } from "@/lib/cryptoVault";
-import { readDb, withDbWrite } from "./db";
+import {
+  deleteDocById,
+  getDocById,
+  mutateDocById,
+  queryCollectionWhere,
+  setDocById,
+} from "./db";
 
-function hydrateUserSecrets(user: UserAccount | undefined): UserAccount | null {
+function hydrateUserSecrets(user: UserAccount | undefined | null): UserAccount | null {
   if (!user) return null;
   return {
     ...user,
@@ -21,31 +27,33 @@ export function toPublicUser(user: UserAccount): PublicUser {
 }
 
 export async function findUserByEmail(email: string): Promise<UserAccount | null> {
-  const db = await readDb();
   const normalized = email.trim().toLowerCase();
-  return hydrateUserSecrets(
-    db.users.find((u) => u.email.toLowerCase() === normalized)
+  const matches = await queryCollectionWhere<UserAccount>(
+    "users",
+    "email",
+    normalized,
+    1
   );
+  return hydrateUserSecrets(matches[0]);
 }
 
 export async function findUserById(userId: string): Promise<UserAccount | null> {
-  const db = await readDb();
-  return hydrateUserSecrets(db.users.find((u) => u.id === userId));
+  const user = await getDocById<UserAccount>("users", userId);
+  return hydrateUserSecrets(user);
 }
 
 export async function createUser(
   input: Omit<UserAccount, "id" | "createdAt">
 ): Promise<UserAccount> {
-  return withDbWrite((db) => {
-    const newUser: UserAccount = {
-      ...input,
-      aiApiKey: input.aiApiKey ? encryptSecret(input.aiApiKey) : undefined,
-      id: `user-${crypto.randomUUID()}`,
-      createdAt: new Date().toISOString(),
-    };
-    db.users.push(newUser);
-    return hydrateUserSecrets(newUser)!;
-  });
+  const newUser: UserAccount = {
+    ...input,
+    email: input.email.trim().toLowerCase(),
+    aiApiKey: input.aiApiKey ? encryptSecret(input.aiApiKey) : undefined,
+    id: `user-${crypto.randomUUID()}`,
+    createdAt: new Date().toISOString(),
+  };
+  await setDocById("users", newUser);
+  return hydrateUserSecrets(newUser)!;
 }
 
 export async function updateUser(
@@ -64,9 +72,7 @@ export async function updateUser(
     >
   >
 ): Promise<UserAccount | null> {
-  return withDbWrite((db) => {
-    const user = db.users.find((u) => u.id === userId);
-    if (!user) return null;
+  const updated = await mutateDocById<UserAccount>("users", userId, (user) => {
     if (patch.name !== undefined) user.name = patch.name;
     if (patch.preferredLanguage !== undefined) user.preferredLanguage = patch.preferredLanguage;
     if (patch.dailyReminderTime !== undefined) user.dailyReminderTime = patch.dailyReminderTime;
@@ -79,32 +85,27 @@ export async function updateUser(
       user.aiApiKey = patch.aiApiKey ? encryptSecret(patch.aiApiKey) : "";
     }
     if (patch.aiModel !== undefined) user.aiModel = patch.aiModel;
-    return hydrateUserSecrets(user);
+    return user;
   });
+  return hydrateUserSecrets(updated);
 }
 
 export async function createSession(userId: string): Promise<SessionRecord> {
-  return withDbWrite((db) => {
-    const now = Date.now();
-    const session: SessionRecord = {
-      id: `sess-${crypto.randomUUID()}`,
-      userId,
-      createdAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + 14 * 86400_000).toISOString(),
-    };
-    db.sessions = db.sessions.filter(
-      (s) => new Date(s.expiresAt).getTime() > now
-    );
-    db.sessions.push(session);
-    return session;
-  });
+  const now = Date.now();
+  const session: SessionRecord = {
+    id: `sess-${crypto.randomUUID()}`,
+    userId,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + 14 * 86400_000).toISOString(),
+  };
+  await setDocById("sessions", session);
+  return session;
 }
 
 export async function findValidSession(
   sessionId: string
 ): Promise<SessionRecord | null> {
-  const db = await readDb();
-  const session = db.sessions.find((s) => s.id === sessionId);
+  const session = await getDocById<SessionRecord>("sessions", sessionId);
   if (!session) return null;
   if (new Date(session.expiresAt).getTime() <= Date.now()) {
     return null;
@@ -113,7 +114,5 @@ export async function findValidSession(
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
-  await withDbWrite((db) => {
-    db.sessions = db.sessions.filter((s) => s.id !== sessionId);
-  });
+  await deleteDocById("sessions", sessionId);
 }

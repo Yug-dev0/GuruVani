@@ -32,9 +32,16 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ user }, { status: 201 });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Sign up failed" },
-      { status: 400 }
-    );
+    const message = err instanceof Error ? err.message : "Sign up failed";
+    if (/RESOURCE_EXHAUSTED|Quota exceeded/i.test(message)) {
+      return NextResponse.json(
+        {
+          error:
+            "Firestore daily quota temporarily exceeded on the Firebase Spark plan. Please wait for the daily reset or upgrade to Firebase Blaze.",
+        },
+        { status: 503 }
+      );
+    }
+    return NextResponse.json({ error: message }, { status: 400 });
   }
 }

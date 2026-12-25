@@ -5,35 +5,35 @@ import {
   QuestionEvaluation,
   TestAttempt,
 } from "@/domain/types";
-import { readDb, withDbWrite } from "./db";
+import {
+  getDocById,
+  mutateDocById,
+  queryDocsByUser,
+  setDocById,
+} from "./db";
 
 export async function listTestsByUser(userId: string): Promise<TestAttempt[]> {
-  const db = await readDb();
-  return db.tests
-    .filter((t) => t.userId === userId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const tests = await queryDocsByUser<TestAttempt>("tests", userId);
+  return tests.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function getTestById(
   userId: string,
   testId: string
 ): Promise<TestAttempt | null> {
-  const db = await readDb();
-  return db.tests.find((t) => t.id === testId && t.userId === userId) ?? null;
+  const test = await getDocById<TestAttempt>("tests", testId);
+  return test && test.userId === userId ? test : null;
 }
 
 export async function createTestAttempt(
   input: Omit<TestAttempt, "id" | "createdAt">
 ): Promise<TestAttempt> {
-  return withDbWrite((db) => {
-    const test: TestAttempt = {
-      ...input,
-      id: `test-${crypto.randomUUID().slice(0, 8)}`,
-      createdAt: new Date().toISOString(),
-    };
-    db.tests.unshift(test);
-    return test;
-  });
+  const test: TestAttempt = {
+    ...input,
+    id: `test-${crypto.randomUUID().slice(0, 8)}`,
+    createdAt: new Date().toISOString(),
+  };
+  return setDocById("tests", test, true);
 }
 
 export async function saveTestSubmission(
@@ -48,9 +48,8 @@ export async function saveTestSubmission(
     paperSummaryHi?: string;
   }
 ): Promise<TestAttempt | null> {
-  return withDbWrite((db) => {
-    const test = db.tests.find((t) => t.id === testId && t.userId === userId);
-    if (!test) return null;
+  return mutateDocById<TestAttempt>("tests", testId, (test) => {
+    if (test.userId !== userId) return null;
     test.answers = answers;
     test.evaluations = evaluations;
     test.score = score;
@@ -71,9 +70,8 @@ export async function saveOralQuestionEvaluation(
   transcript: string,
   evaluation: QuestionEvaluation
 ): Promise<TestAttempt | null> {
-  return withDbWrite((db) => {
-    const test = db.tests.find((t) => t.id === testId && t.userId === userId);
-    if (!test) return null;
+  return mutateDocById<TestAttempt>("tests", testId, (test) => {
+    if (test.userId !== userId) return null;
     test.answers[questionId] = transcript;
     const prevEvals = (test.evaluations ?? []).filter(
       (e) => e.questionId !== questionId
@@ -102,41 +100,35 @@ export async function setTestMarkedDone(
   testId: string,
   markedDone: boolean
 ): Promise<TestAttempt | null> {
-  return withDbWrite((db) => {
-    const test = db.tests.find((t) => t.id === testId && t.userId === userId);
-    if (!test) return null;
+  return mutateDocById<TestAttempt>("tests", testId, (test) => {
+    if (test.userId !== userId) return null;
     test.markedDone = markedDone;
     return test;
   });
 }
 
 export async function listHomeworkByUser(userId: string): Promise<HomeworkAssignment[]> {
-  const db = await readDb();
-  return db.homework
-    .filter((h) => h.userId === userId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const homework = await queryDocsByUser<HomeworkAssignment>("homework", userId);
+  return homework.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function getHomeworkById(
   userId: string,
   homeworkId: string
 ): Promise<HomeworkAssignment | null> {
-  const db = await readDb();
-  return db.homework.find((h) => h.id === homeworkId && h.userId === userId) ?? null;
+  const hw = await getDocById<HomeworkAssignment>("homework", homeworkId);
+  return hw && hw.userId === userId ? hw : null;
 }
 
 export async function createHomeworkAssignment(
   input: Omit<HomeworkAssignment, "id" | "createdAt">
 ): Promise<HomeworkAssignment> {
-  return withDbWrite((db) => {
-    const hw: HomeworkAssignment = {
-      ...input,
-      id: `hw-${crypto.randomUUID().slice(0, 8)}`,
-      createdAt: new Date().toISOString(),
-    };
-    db.homework.unshift(hw);
-    return hw;
-  });
+  const hw: HomeworkAssignment = {
+    ...input,
+    id: `hw-${crypto.randomUUID().slice(0, 8)}`,
+    createdAt: new Date().toISOString(),
+  };
+  return setDocById("homework", hw, true);
 }
 
 export async function saveHomeworkSubmission(
@@ -146,9 +138,8 @@ export async function saveHomeworkSubmission(
   notes: string | undefined,
   crossCheck: HomeworkCrossCheck
 ): Promise<HomeworkAssignment | null> {
-  return withDbWrite((db) => {
-    const hw = db.homework.find((h) => h.id === homeworkId && h.userId === userId);
-    if (!hw) return null;
+  return mutateDocById<HomeworkAssignment>("homework", homeworkId, (hw) => {
+    if (hw.userId !== userId) return null;
     if (photoUrl) hw.submissionPhotoUrl = photoUrl;
     if (notes !== undefined) hw.submissionNotes = notes;
     hw.crossCheck = crossCheck;
@@ -163,9 +154,8 @@ export async function setHomeworkMarkedDone(
   homeworkId: string,
   markedDone: boolean
 ): Promise<HomeworkAssignment | null> {
-  return withDbWrite((db) => {
-    const hw = db.homework.find((h) => h.id === homeworkId && h.userId === userId);
-    if (!hw) return null;
+  return mutateDocById<HomeworkAssignment>("homework", homeworkId, (hw) => {
+    if (hw.userId !== userId) return null;
     hw.markedDone = markedDone;
     return hw;
   });
