@@ -4,8 +4,8 @@ import os from "os";
 import path from "path";
 import { NextResponse } from "next/server";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+import { requireAuthenticatedUser } from "@/lib/apiAuth";
 import { isUserRateLimited } from "@/lib/cryptoVault";
-import { getAuthenticatedUserRecord } from "@/services/authService";
 
 const TTS_CACHE_DIR =
   process.env.VERCEL === "1"
@@ -66,10 +66,9 @@ async function synthesizeWithEdgeNeural(
 }
 
 export async function POST(request: Request) {
-  const user = await getAuthenticatedUserRecord();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireAuthenticatedUser();
+  if (auth.response) return auth.response;
+  const user = auth.user;
   const rl = isUserRateLimited(user.id, "tts", 60, 60_000);
   if (rl.limited) {
     return NextResponse.json(

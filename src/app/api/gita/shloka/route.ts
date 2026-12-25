@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { BHAGAVAD_GITA_LESSONS } from "@/domain/gitaLessons";
+import { apiErrorResponse, requireAuthenticatedUser } from "@/lib/apiAuth";
 import { isUserRateLimited } from "@/lib/cryptoVault";
-import { getAuthenticatedUserRecord } from "@/services/authService";
 import { fetchGitaShlokasWithAi } from "@/services/aiService";
 import {
   extractGitaVerseNumber,
@@ -20,30 +20,31 @@ function getChapterMaxVerses(adhyayaNumber: number): number {
 }
 
 export async function GET(request: Request) {
-  const user = await getAuthenticatedUserRecord();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await requireAuthenticatedUser();
+  if (auth.response) return auth.response;
+
+  try {
+    const { searchParams } = new URL(request.url);
+    const adhyayaNumber = Math.min(
+      18,
+      Math.max(1, Number(searchParams.get("adhyaya") ?? 1))
+    );
+
+    const [verses, counts] = await Promise.all([
+      getGitaAdhyayaVerses(adhyayaNumber),
+      getAllGitaVerseCounts(),
+    ]);
+
+    return NextResponse.json({ verses, counts });
+  } catch (err) {
+    return apiErrorResponse(err, "Failed to load Gita verses.");
   }
-
-  const { searchParams } = new URL(request.url);
-  const adhyayaNumber = Math.min(
-    18,
-    Math.max(1, Number(searchParams.get("adhyaya") ?? 1))
-  );
-
-  const [verses, counts] = await Promise.all([
-    getGitaAdhyayaVerses(adhyayaNumber),
-    getAllGitaVerseCounts(),
-  ]);
-
-  return NextResponse.json({ verses, counts });
 }
 
 export async function POST(request: Request) {
-  const user = await getAuthenticatedUserRecord();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireAuthenticatedUser();
+  if (auth.response) return auth.response;
+  const user = auth.user;
   const rl = isUserRateLimited(user.id, "ai", 35, 60_000);
   if (rl.limited) {
     return NextResponse.json(
@@ -129,9 +130,6 @@ export async function POST(request: Request) {
       counts,
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to load Gita verses" },
-      { status: 400 }
-    );
+    return apiErrorResponse(err, "Failed to load Gita verses", 400);
   }
 }

@@ -232,10 +232,11 @@ async function callGeminiNative(
       contents: [{ role: "user", parts }],
       generationConfig: {
         temperature: 0.3,
+        maxOutputTokens: 32768,
         responseMimeType: "application/json",
       },
     }),
-    signal: AbortSignal.timeout(120_000),
+    signal: AbortSignal.timeout(40_000),
   });
 
   if (!res.ok) {
@@ -257,7 +258,7 @@ async function tryGeminiKeys(
   input: AiCallInput
 ): Promise<AiCallResult | null> {
   const candidateModels = Array.from(
-    new Set([preferredModel, "gemini-2.5-flash-lite", "gemini-2.0-flash"])
+    new Set([preferredModel, "gemini-2.5-flash", "gemini-3-flash-preview"])
   );
 
   for (const key of selectRotatedKeys("gemini", keys)) {
@@ -572,7 +573,7 @@ JSON schema:
     }
   ]
 }
-Include 4 to 8 sections in "shlokas" covering ALL paragraphs/verses of the chapter (prose + verses), 3 to 5 concrete worked + real-life examples in "fullChapterGuide.examples", and 4 progressive regular lessons.`;
+Include 3 to 6 focused sections in "shlokas" covering ALL paragraphs/verses of the chapter (prose + verses), 2 to 4 concrete worked + real-life examples in "fullChapterGuide.examples", and 4 progressive regular lessons. Keep strings concise and valid JSON.`;
 
   const rawPdfCorrupted = hasCorruptedDevanagari(params.extractedPdfText);
   const hasVisualPdf = Boolean(params.pdfBase64 || params.pdfFileUri);
@@ -590,7 +591,7 @@ SCRIPT QUALITY RULE: Always write Sanskrit and Hindi in spotless, authentic Unic
 Extracted Text (if PDF):
 ${pdfContextForPrompt}`;
 
-  const aiRes = await invokeMultimodalAi({
+  let aiRes = await invokeMultimodalAi({
     user: params.user,
     systemPrompt,
     userPrompt,
@@ -600,7 +601,8 @@ ${pdfContextForPrompt}`;
     pdfFileUri: params.pdfFileUri,
   });
 
-  if (aiRes) {
+  const parseChapterAi = (res: AiCallResult | null) => {
+    if (!res) return null;
     const parsed = extractJsonObject<{
       title?: string;
       sanskritTitle?: string;
@@ -614,9 +616,39 @@ ${pdfContextForPrompt}`;
       };
       shlokas?: Array<Partial<ShlokaExplanation>>;
       lessons?: Array<Partial<ChapterLesson>>;
-    }>(aiRes.text);
+    }>(res.text);
+    if (!parsed || !parsed.summaryEn || !parsed.summaryHi) {
+      console.warn(
+        "analyzeUploadedChapterWithAi parse failure from",
+        res.engine,
+        "len=",
+        res.text.length,
+        "tail=",
+        res.text.slice(-150)
+      );
+      return null;
+    }
+    return parsed;
+  };
 
-    if (parsed && parsed.summaryEn && parsed.summaryHi) {
+  let parsed = parseChapterAi(aiRes);
+
+  // If multimodal PDF failed or returned malformed JSON and clean text exists, fall back to text AI pools (Gemini + 5 Groq keys)
+  if (
+    !parsed &&
+    hasVisualPdf &&
+    !rawPdfCorrupted &&
+    params.extractedPdfText.trim().length >= 25
+  ) {
+    aiRes = await invokeMultimodalAi({
+      user: params.user,
+      systemPrompt,
+      userPrompt,
+    });
+    parsed = parseChapterAi(aiRes);
+  }
+
+  if (aiRes && parsed && parsed.summaryEn && parsed.summaryHi) {
       const now = new Date().toISOString();
       const parsedGuide = parsed.fullChapterGuide;
       return {
@@ -698,7 +730,6 @@ ${pdfContextForPrompt}`;
         })),
         engineUsed: aiRes.engine,
       };
-    }
   }
 
   return buildFallbackChapterPackage(params);
@@ -1955,45 +1986,49 @@ Rules:
       : pools.groqKeys;
 
   for (const key of selectRotatedKeys("groq-whisper", groqWhisperKeys)) {
-    try {
-      const fd = new FormData();
-      const baseMime = params.mimeType.split(";")[0].trim() || "audio/webm";
-      const ext = baseMime.includes("mp4")
-        ? "m4a"
-        : baseMime.includes("ogg")
-        ? "ogg"
-        : "webm";
-      fd.append(
-        "file",
-        new Blob([new Uint8Array(params.audioBuffer)], { type: baseMime }),
-        `voice.${ext}`
-      );
-      fd.append("model", "whisper-large-v3-turbo");
-      fd.append("language", params.micLang === "en-IN" ? "en" : "hi");
-      if (params.contextHint) {
-        fd.append("prompt", params.contextHint.slice(0, 200));
-      }
+    for (const whisperModel of ["whisper-large-v3-turbo", "whisper-large-v3"]) {
+      try {
+        const fd = new FormData();
+        const baseMime = params.mimeType.split(";")[0].trim() || "audio/webm";
+        const ext = baseMime.includes("mp4")
+          ? "m4a"
+          : baseMime.includes("ogg")
+          ? "ogg"
+          : baseMime.includes("wav")
+          ? "wav"
+          : "webm";
+        fd.append(
+          "file",
+          new Blob([new Uint8Array(params.audioBuffer)], { type: baseMime }),
+          `voice.${ext}`
+        );
+        fd.append("model", whisperModel);
+        fd.append("language", params.micLang === "en-IN" ? "en" : "hi");
+        if (params.contextHint) {
+          fd.append("prompt", params.contextHint.slice(0, 200));
+        }
 
-      const wRes = await fetch(
-        "https://api.groq.com/openai/v1/audio/transcriptions",
-        {
-          method: "POST",
-          headers: { Authorization: `Bearer ${key}` },
-          body: fd,
-          signal: AbortSignal.timeout(30_000),
+        const wRes = await fetch(
+          "https://api.groq.com/openai/v1/audio/transcriptions",
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${key}` },
+            body: fd,
+            signal: AbortSignal.timeout(30_000),
+          }
+        );
+        if (wRes.ok) {
+          const data = (await wRes.json()) as { text?: string };
+          const text = (data.text || "").trim();
+          if (text) {
+            return { transcript: text, engine: `Groq (${whisperModel})` };
+          }
+        } else {
+          markKeyCooldownIfRateLimited(key, new Error(`HTTP ${wRes.status}`));
         }
-      );
-      if (wRes.ok) {
-        const data = (await wRes.json()) as { text?: string };
-        const text = (data.text || "").trim();
-        if (text) {
-          return { transcript: text, engine: "Groq (whisper-large-v3-turbo)" };
-        }
-      } else {
-        markKeyCooldownIfRateLimited(key, new Error(`HTTP ${wRes.status}`));
+      } catch (err) {
+        markKeyCooldownIfRateLimited(key, err);
       }
-    } catch (err) {
-      markKeyCooldownIfRateLimited(key, err);
     }
   }
 

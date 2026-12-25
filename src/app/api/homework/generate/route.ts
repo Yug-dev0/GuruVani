@@ -1,15 +1,14 @@
 import { NextResponse } from "next/server";
+import { apiErrorResponse, requireAuthenticatedUser } from "@/lib/apiAuth";
 import { isUserRateLimited } from "@/lib/cryptoVault";
-import { getAuthenticatedUserRecord } from "@/services/authService";
 import { generateRegularHomework } from "@/services/homeworkService";
 
 export const maxDuration = 60;
 
 export async function POST(request: Request) {
-  const user = await getAuthenticatedUserRecord();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireAuthenticatedUser();
+  if (auth.response) return auth.response;
+  const user = auth.user;
   const rl = isUserRateLimited(user.id, "ai", 25, 60_000);
   if (rl.limited) {
     return NextResponse.json(
@@ -25,9 +24,6 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ homework: assignment }, { status: 201 });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Could not generate homework" },
-      { status: 400 }
-    );
+    return apiErrorResponse(err, "Could not generate homework", 400);
   }
 }

@@ -28,26 +28,43 @@ export default function VerbalTutorPage() {
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [micLang, setMicLang] = useState<"hi-IN" | "en-IN">("hi-IN");
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
+  const [loadingChat, setLoadingChat] = useState(true);
+  const [chatError, setChatError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let active = true;
     async function load() {
-      const [chRes, sRes] = await Promise.all([
-        fetch("/api/chapters", { cache: "no-store" }),
-        fetch("/api/tutor/chat", { cache: "no-store" }),
-      ]);
-      if (!active) return;
-      if (chRes.ok) {
-        const d = (await chRes.json()) as { chapters: Chapter[] };
-        setChapters(d.chapters || []);
-        if (d.chapters?.length && !selectedChapterId) {
-          setSelectedChapterId(d.chapters[0].id);
+      try {
+        const [chRes, sRes] = await Promise.all([
+          fetch("/api/chapters", { cache: "no-store" }),
+          fetch("/api/tutor/chat", { cache: "no-store" }),
+        ]);
+        if (!active) return;
+        if (chRes.ok) {
+          const d = (await chRes.json()) as { chapters: Chapter[] };
+          setChapters(d.chapters || []);
+          if (d.chapters?.length && !selectedChapterId) {
+            setSelectedChapterId(d.chapters[0].id);
+          }
         }
-      }
-      if (sRes.ok) {
-        const d = (await sRes.json()) as { sessions: VoiceSession[] };
-        setSessions(d.sessions || []);
+        if (sRes.ok) {
+          const d = (await sRes.json()) as { sessions: VoiceSession[] };
+          setSessions(d.sessions || []);
+          setChatError(null);
+        } else {
+          const errData = (await sRes.json().catch(() => ({}))) as { error?: string };
+          setChatError(
+            errData.error ||
+              "Could not load Verbal Acharya conversation history."
+          );
+        }
+      } catch {
+        if (active) {
+          setChatError("Unable to reach Verbal Acharya server right now.");
+        }
+      } finally {
+        if (active) setLoadingChat(false);
       }
     }
     void load();
@@ -93,6 +110,7 @@ export default function VerbalTutorPage() {
     const msg = textToSend.trim();
     if (!msg || sending) return;
     setSending(true);
+    setChatError(null);
     setInputText("");
 
     try {
@@ -105,22 +123,41 @@ export default function VerbalTutorPage() {
           language,
         }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as { session: VoiceSession };
+      const rawText = await res.text();
+      let data: { session?: VoiceSession; error?: string } = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          data = {};
+        }
+      }
+
+      if (res.ok && data.session) {
+        const updatedSession = data.session;
         setSessions((prev) => {
-          const exists = prev.some((s) => s.id === data.session.id);
+          const exists = prev.some((s) => s.id === updatedSession.id);
           return exists
-            ? prev.map((s) => (s.id === data.session.id ? data.session : s))
-            : [data.session, ...prev];
+            ? prev.map((s) => (s.id === updatedSession.id ? updatedSession : s))
+            : [updatedSession, ...prev];
         });
-        const lastTurn = data.session.turns[data.session.turns.length - 1];
+        const lastTurn = updatedSession.turns[updatedSession.turns.length - 1];
         if (autoSpeak && lastTurn?.role === "acharya") {
           const spoken = lastTurn.sanskritQuote
             ? `${lastTurn.text} ${lastTurn.sanskritQuote}`
             : lastTurn.text;
           void speakReply(lastTurn.id, spoken, language);
         }
+      } else {
+        setInputText((prev) => prev || msg);
+        setChatError(
+          data.error ||
+            `Could not send your message to Acharya (HTTP ${res.status}).`
+        );
       }
+    } catch {
+      setInputText((prev) => prev || msg);
+      setChatError("Network error while contacting Verbal Acharya.");
     } finally {
       setSending(false);
     }
@@ -223,6 +260,39 @@ export default function VerbalTutorPage() {
         </div>
 
         <div className="mt-4 h-[380px] space-y-3 overflow-y-auto rounded-2xl border border-[#e4e2dc] bg-[#f7f6f2]/70 p-4">
+          {loadingChat ? (
+            <div className="flex h-full items-center justify-center gap-2 text-xs text-[#5c635e]">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>
+                {language === "hi"
+                  ? "आचार्य संवाद कक्ष खुल रहा है..."
+                  : "Opening Verbal Acharya Studio..."}
+              </span>
+            </div>
+          ) : !activeSession || activeSession.turns.length === 0 ? (
+            <div className="flex justify-start">
+              <div className="max-w-[85%] rounded-2xl border border-[#e4e2dc] bg-white px-4 py-3 text-sm text-[#1f2421]">
+                <p className="leading-relaxed">
+                  {language === "hi"
+                    ? `नमस्ते! मैं आपका संस्कृत आचार्य हूँ। आज हम ${
+                        selectedChapter?.title || "संस्कृत पाठ"
+                      } का अभ्यास करेंगे। नीचे 'माइक से बोलें' दबाकर बोलें या अपना प्रश्न लिखें।`
+                    : `Namaste! I am your Sanskrit Acharya. Today we can practice ${
+                        selectedChapter?.title || "your Sanskrit lesson"
+                      }. Click "Speak to Acharya" below or type your question in English, Hindi, or Sanskrit.`}
+                </p>
+                <div className="mt-2 rounded-xl border border-[#e4e2dc] bg-[#f7f6f2] px-3 py-2">
+                  <p className="font-devanagari text-sm font-semibold text-[#2f5249]">
+                    अभ्यासात् जायते सिद्धिः।
+                  </p>
+                  <p className="text-[11px] italic text-[#5c635e]">
+                    abhyasat jayate siddhih
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {activeSession?.turns.map((turn) => (
             <div
               key={turn.id}
@@ -400,12 +470,15 @@ export default function VerbalTutorPage() {
           </form>
         </div>
 
-        {micError && (
+        {(micError || chatError) && (
           <div className="mt-3 flex items-start justify-between gap-3 rounded-xl border border-[#e2c2bf] bg-[#fdf4f3] px-3.5 py-2.5 text-xs text-[#8f3f39]">
-            <p>{micError}</p>
+            <p>{micError || chatError}</p>
             <button
               type="button"
-              onClick={() => setMicError(null)}
+              onClick={() => {
+                setMicError(null);
+                setChatError(null);
+              }}
               className="shrink-0 font-semibold hover:underline"
             >
               {language === "hi" ? "बन्द करें" : "Dismiss"}

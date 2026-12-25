@@ -250,18 +250,26 @@ export function useCalmMicRecorder({
             method: "POST",
             body: fd,
           });
-          const data = (await res.json()) as {
+          const rawText = await res.text();
+          let data: {
             transcript?: string;
             engine?: string;
             error?: string;
-          };
+          } = {};
+          if (rawText) {
+            try {
+              data = JSON.parse(rawText) as typeof data;
+            } catch {
+              data = {};
+            }
+          }
 
           if (!res.ok) {
             setMicError(
               data.error ||
                 (optionsRef.current.language === "hi"
-                  ? "आवाज़ को टेक्स्ट में बदला नहीं जा सका।"
-                  : "Could not transcribe your voice message.")
+                  ? `आवाज़ ट्रांसक्रिप्शन त्रुटि (HTTP ${res.status})। कृपया पुनः प्रयास करें।`
+                  : `Voice transcription error (HTTP ${res.status}). Please try again.`)
             );
             return;
           }

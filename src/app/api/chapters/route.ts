@@ -1,33 +1,27 @@
 import { NextResponse } from "next/server";
 import { TeachingLanguage } from "@/domain/types";
+import { apiErrorResponse, requireAuthenticatedUser } from "@/lib/apiAuth";
 import { isUserRateLimited } from "@/lib/cryptoVault";
-import { getAuthenticatedUserRecord } from "@/services/authService";
 import { listChaptersByUser } from "@/repositories/chapterRepository";
 import { processUploadedChapter } from "@/services/chapterService";
 
 export const maxDuration = 60;
 
 export async function GET() {
-  const user = await getAuthenticatedUserRecord();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await requireAuthenticatedUser();
+  if (auth.response) return auth.response;
+  try {
+    const chapters = await listChaptersByUser(auth.user.id);
+    return NextResponse.json({ chapters });
+  } catch (err) {
+    return apiErrorResponse(err, "Failed to load chapters.");
   }
-  const rl = isUserRateLimited(user.id, "ai", 25, 60_000);
-  if (rl.limited) {
-    return NextResponse.json(
-      { error: `Please wait ${rl.retryAfterSeconds}s before uploading another chapter.` },
-      { status: 429 }
-    );
-  }
-  const chapters = await listChaptersByUser(user.id);
-  return NextResponse.json({ chapters });
 }
 
 export async function POST(request: Request) {
-  const user = await getAuthenticatedUserRecord();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireAuthenticatedUser();
+  if (auth.response) return auth.response;
+  const user = auth.user;
   const rl = isUserRateLimited(user.id, "ai", 25, 60_000);
   if (rl.limited) {
     return NextResponse.json(
@@ -82,9 +76,6 @@ export async function POST(request: Request) {
       { status: 201 }
     );
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to process chapter" },
-      { status: 400 }
-    );
+    return apiErrorResponse(err, "Failed to process chapter", 400);
   }
 }

@@ -1,26 +1,28 @@
 import { NextResponse } from "next/server";
 import { TeachingLanguage } from "@/domain/types";
+import { apiErrorResponse, requireAuthenticatedUser } from "@/lib/apiAuth";
 import { isUserRateLimited } from "@/lib/cryptoVault";
-import { getAuthenticatedUserRecord } from "@/services/authService";
 import { listVoiceSessions } from "@/repositories/voiceRepository";
 import { sendVerbalTutorMessage } from "@/services/tutorService";
 
 export const maxDuration = 60;
 
 export async function GET() {
-  const user = await getAuthenticatedUserRecord();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await requireAuthenticatedUser();
+  if (auth.response) return auth.response;
+  try {
+    const sessions = await listVoiceSessions(auth.user.id);
+    return NextResponse.json({ sessions });
+  } catch (err) {
+    return apiErrorResponse(err, "Could not load conversation history.");
   }
-  const sessions = await listVoiceSessions(user.id);
-  return NextResponse.json({ sessions });
 }
 
 export async function POST(request: Request) {
-  const user = await getAuthenticatedUserRecord();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireAuthenticatedUser();
+  if (auth.response) return auth.response;
+  const user = auth.user;
+
   const rl = isUserRateLimited(user.id, "ai", 35, 60_000);
   if (rl.limited) {
     return NextResponse.json(
@@ -46,9 +48,6 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ session });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Tutor conversation failed" },
-      { status: 400 }
-    );
+    return apiErrorResponse(err, "Tutor conversation failed", 400);
   }
 }
