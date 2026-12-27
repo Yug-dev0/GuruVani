@@ -12,12 +12,56 @@ export const CALM_GEMINI_VOICES: CalmVoiceProfile[] = [
   { id: "prabhat", label: "Prabhat — Calm English" },
 ];
 
+// Tiny 44-byte valid silent WAV used to unlock HTMLAudioElement inside user gestures
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
 let playbackGeneration = 0;
 let activeFetchAbort: AbortController | null = null;
-let activeAudioEl: HTMLAudioElement | null = null;
-let activeObjectUrl: string | null = null;
+let sharedAudioEl: HTMLAudioElement | null = null;
 let activeResolve: (() => void) | null = null;
 const memoryAudioCache = new Map<string, string>();
+const MAX_AUDIO_CACHE_ENTRIES = 60;
+
+function getSharedAudioElement(): HTMLAudioElement | null {
+  if (typeof Audio === "undefined") return null;
+  if (!sharedAudioEl) {
+    sharedAudioEl = new Audio();
+  }
+  return sharedAudioEl;
+}
+
+/**
+ * Call synchronously inside click/tap/submit handlers so Safari & Chrome retain
+ * autoplay permission for the spoken reply that arrives after async AI fetches.
+ */
+export function unlockCalmAudio(): void {
+  const el = getSharedAudioElement();
+  if (!el) return;
+  try {
+    if (!el.src || el.paused) {
+      const prevSrc = el.src;
+      el.src = SILENT_WAV_DATA_URI;
+      el.volume = 0;
+      const p = el.play();
+      if (p) {
+        void p
+          .then(() => {
+            if (el.src === SILENT_WAV_DATA_URI) {
+              el.pause();
+              el.currentTime = 0;
+              if (prevSrc && prevSrc !== SILENT_WAV_DATA_URI) {
+                el.src = prevSrc;
+              }
+            }
+          })
+          .catch(() => undefined);
+      }
+    }
+  } catch {
+    // Ignore unlock failures on restricted environments
+  }
+}
 
 export function formatForCalmSpeech(text: string): string {
   return text
@@ -28,23 +72,50 @@ export function formatForCalmSpeech(text: string): string {
     .trim();
 }
 
+function splitSpeechChunks(text: string, maxLen = 1400): string[] {
+  const clean = text.trim();
+  if (clean.length <= maxLen) return [clean];
+
+  const sentences = clean.split(/(?<=[।॥.!?;\n])\s+/);
+  const chunks: string[] = [];
+  let buf = "";
+
+  for (const s of sentences) {
+    if (!s.trim()) continue;
+    if (buf.length + s.length + 1 <= maxLen) {
+      buf = buf ? `${buf} ${s}` : s;
+    } else {
+      if (buf) chunks.push(buf);
+      if (s.length <= maxLen) {
+        buf = s;
+      } else {
+        for (let i = 0; i < s.length; i += maxLen) {
+          chunks.push(s.slice(i, i + maxLen));
+        }
+        buf = "";
+      }
+    }
+  }
+  if (buf) chunks.push(buf);
+  return chunks.length ? chunks : [clean.slice(0, maxLen)];
+}
+
 export function cancelCalmSpeech(): void {
   playbackGeneration += 1;
   if (activeFetchAbort) {
     activeFetchAbort.abort();
     activeFetchAbort = null;
   }
-  if (activeAudioEl) {
-    activeAudioEl.pause();
-    activeAudioEl.currentTime = 0;
-    activeAudioEl.onended = null;
-    activeAudioEl.onerror = null;
-    activeAudioEl = null;
+  if (sharedAudioEl) {
+    sharedAudioEl.pause();
+    sharedAudioEl.onended = null;
+    sharedAudioEl.onerror = null;
+    try {
+      sharedAudioEl.currentTime = 0;
+    } catch {
+      // Ignore seek error on empty src
+    }
   }
-  if (activeObjectUrl && !Array.from(memoryAudioCache.values()).includes(activeObjectUrl)) {
-    URL.revokeObjectURL(activeObjectUrl);
-  }
-  activeObjectUrl = null;
   if (activeResolve) {
     activeResolve();
     activeResolve = null;
@@ -55,8 +126,8 @@ export function cancelCalmSpeech(): void {
 }
 
 export function pauseCalmSpeech(): void {
-  if (activeAudioEl && !activeAudioEl.paused) {
-    activeAudioEl.pause();
+  if (sharedAudioEl && !sharedAudioEl.paused) {
+    sharedAudioEl.pause();
   }
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     window.speechSynthesis.pause();
@@ -64,8 +135,8 @@ export function pauseCalmSpeech(): void {
 }
 
 export function resumeCalmSpeech(): void {
-  if (activeAudioEl && activeAudioEl.paused) {
-    void activeAudioEl.play().catch(() => undefined);
+  if (sharedAudioEl && sharedAudioEl.paused && sharedAudioEl.src) {
+    void sharedAudioEl.play().catch(() => undefined);
   }
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     window.speechSynthesis.resume();
@@ -93,11 +164,36 @@ async function fetchNeuralAudioUrl(
     const blob = await res.blob();
     if (blob.size < 100) return null;
     const url = URL.createObjectURL(blob);
+
+    if (memoryAudioCache.size >= MAX_AUDIO_CACHE_ENTRIES) {
+      const oldestKey = memoryAudioCache.keys().next().value;
+      if (oldestKey) {
+        const oldUrl = memoryAudioCache.get(oldestKey);
+        memoryAudioCache.delete(oldestKey);
+        if (oldUrl && sharedAudioEl?.src !== oldUrl) {
+          URL.revokeObjectURL(oldUrl);
+        }
+      }
+    }
     memoryAudioCache.set(key, url);
     return url;
   } catch {
     return null;
   }
+}
+
+function pickBrowserVoice(langCode: string): SpeechSynthesisVoice | null {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    return null;
+  }
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+  const prefix = langCode.split("-")[0].toLowerCase();
+  return (
+    voices.find((v) => v.lang.toLowerCase() === langCode.toLowerCase()) ||
+    voices.find((v) => v.lang.toLowerCase().startsWith(prefix)) ||
+    null
+  );
 }
 
 function fallbackBrowserSpeakAsync(
@@ -115,15 +211,102 @@ function fallbackBrowserSpeakAsync(
       resolve();
       return;
     }
-    const utter = new SpeechSynthesisUtterance(formatForCalmSpeech(text));
-    utter.lang = langCode;
-    utter.rate = Math.min(0.95, Math.max(0.7, rate));
-    utter.pitch = 0.86;
-    utter.volume = 0.8;
-    utter.onend = () => resolve();
-    utter.onerror = () => resolve();
-    window.speechSynthesis.speak(utter);
+
+    const pieces = splitSpeechChunks(formatForCalmSpeech(text), 180);
+    const chosenVoice = pickBrowserVoice(langCode);
+    let idx = 0;
+
+    const speakNext = () => {
+      if (shouldStop?.() || idx >= pieces.length) {
+        resolve();
+        return;
+      }
+      const utter = new SpeechSynthesisUtterance(pieces[idx]);
+      idx += 1;
+      utter.lang = langCode;
+      if (chosenVoice) utter.voice = chosenVoice;
+      utter.rate = Math.min(1.05, Math.max(0.65, rate));
+      utter.pitch = 0.92;
+      utter.volume = 0.85;
+      utter.onend = speakNext;
+      utter.onerror = () => resolve();
+      window.speechSynthesis.speak(utter);
+    };
+
+    speakNext();
   });
+}
+
+function mapNeuralPlaybackRate(requestedRate: number): number {
+  // Server EdgeTTS already applies -8% calming prosody.
+  // Keep default (~0.92–0.98) at crisp 1.0x while allowing Slow (0.62) to play genuinely slowly.
+  if (requestedRate <= 0.72) return 0.74;
+  if (requestedRate <= 0.86) return 0.86;
+  if (requestedRate >= 1.04) return Math.min(1.15, requestedRate);
+  return 1.0;
+}
+
+async function playSingleNeuralChunk(
+  chunkText: string,
+  voiceName: string,
+  style: "sanskrit" | "hindi" | "english",
+  langCode: string,
+  rate: number,
+  myGen: number,
+  shouldStop?: () => boolean
+): Promise<void> {
+  if (myGen !== playbackGeneration || shouldStop?.()) return;
+
+  const controller = new AbortController();
+  activeFetchAbort = controller;
+
+  const audioUrl = await fetchNeuralAudioUrl(
+    chunkText,
+    voiceName,
+    style,
+    controller.signal
+  );
+  if (activeFetchAbort === controller) {
+    activeFetchAbort = null;
+  }
+  if (myGen !== playbackGeneration || shouldStop?.()) return;
+
+  const audio = getSharedAudioElement();
+  if (audioUrl && audio) {
+    const played = await new Promise<boolean>((resolve) => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+
+      audio.pause();
+      audio.onended = null;
+      audio.onerror = null;
+      audio.src = audioUrl;
+      audio.playbackRate = mapNeuralPlaybackRate(rate);
+      audio.volume = 0.92;
+
+      const finish = (ok: boolean) => {
+        if (activeResolve) {
+          activeResolve = null;
+        }
+        audio.onended = null;
+        audio.onerror = null;
+        resolve(ok);
+      };
+
+      activeResolve = () => finish(true);
+      audio.onended = () => finish(true);
+      audio.onerror = () => finish(false);
+      audio.play().catch(() => finish(false));
+    });
+
+    if (played || myGen !== playbackGeneration || shouldStop?.()) {
+      return;
+    }
+  }
+
+  if (myGen !== playbackGeneration || shouldStop?.()) return;
+  await fallbackBrowserSpeakAsync(chunkText, langCode, rate, shouldStop);
 }
 
 export async function speakCalmlyAsync(
@@ -146,8 +329,6 @@ export async function speakCalmlyAsync(
     cancelCalmSpeech();
   }
   const myGen = playbackGeneration;
-  const controller = new AbortController();
-  activeFetchAbort = controller;
 
   const langCode = options?.langCode ?? "hi-IN";
   const style =
@@ -160,57 +341,19 @@ export async function speakCalmlyAsync(
       : "swara";
   const rate = options?.rate ?? 0.96;
 
-  const audioUrl = await fetchNeuralAudioUrl(
-    clean,
-    voiceName,
-    style,
-    controller.signal
-  );
-  if (activeFetchAbort === controller) {
-    activeFetchAbort = null;
+  const chunks = splitSpeechChunks(clean, 1400);
+  for (const chunk of chunks) {
+    if (myGen !== playbackGeneration || options?.shouldStop?.()) break;
+    await playSingleNeuralChunk(
+      chunk,
+      voiceName,
+      style,
+      langCode,
+      rate,
+      myGen,
+      options?.shouldStop
+    );
   }
-  if (myGen !== playbackGeneration || options?.shouldStop?.()) return;
-
-  if (audioUrl && typeof Audio !== "undefined") {
-    return new Promise((resolve) => {
-      // Defensive single-voice guard right before starting Audio playback
-      if (activeAudioEl) {
-        activeAudioEl.pause();
-        activeAudioEl.onended = null;
-        activeAudioEl.onerror = null;
-        activeAudioEl = null;
-      }
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
-
-      const audio = new Audio(audioUrl);
-      audio.playbackRate = Math.min(1.15, Math.max(0.88, rate));
-      audio.volume = 0.9;
-      activeAudioEl = audio;
-      activeObjectUrl = audioUrl;
-      activeResolve = resolve;
-
-      const finish = () => {
-        if (activeAudioEl === audio) {
-          activeAudioEl = null;
-          activeResolve = null;
-        }
-        resolve();
-      };
-
-      audio.onended = finish;
-      audio.onerror = () => {
-        finish();
-      };
-      audio.play().catch(() => {
-        finish();
-      });
-    });
-  }
-
-  if (myGen !== playbackGeneration || options?.shouldStop?.()) return;
-  return fallbackBrowserSpeakAsync(clean, langCode, rate, options?.shouldStop);
 }
 
 export function speakCalmly(

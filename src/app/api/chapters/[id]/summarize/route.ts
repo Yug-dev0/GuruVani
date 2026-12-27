@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { TeachingLanguage } from "@/domain/types";
+import { apiErrorResponse, requireAuthenticatedUser } from "@/lib/apiAuth";
 import { isUserRateLimited } from "@/lib/cryptoVault";
-import { getAuthenticatedUserRecord } from "@/services/authService";
 import { ensureChapterSummaryInLanguage } from "@/services/chapterService";
 
 export const maxDuration = 60;
@@ -10,10 +10,10 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const user = await getAuthenticatedUserRecord();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireAuthenticatedUser();
+  if (auth.response) return auth.response;
+  const user = auth.user;
+
   const rl = isUserRateLimited(user.id, "ai", 25, 60_000);
   if (rl.limited) {
     return NextResponse.json(
@@ -37,9 +37,6 @@ export async function POST(
     });
     return NextResponse.json({ chapter });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to summarize chapter" },
-      { status: 400 }
-    );
+    return apiErrorResponse(err, "Failed to summarize chapter", 400);
   }
 }

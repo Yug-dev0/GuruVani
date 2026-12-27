@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { SanskritLevel, TeachingLanguage } from "@/domain/types";
 import { useGuru } from "@/context/GuruContext";
+import { safeReadJsonResponse } from "@/lib/clientUploadPrep";
 
 export default function AuthPage() {
   const { refreshUser } = useGuru();
@@ -41,9 +42,9 @@ export default function AuthPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(data.error || "Authentication failed.");
+      const parsed = await safeReadJsonResponse<{ error?: string }>(res);
+      if (!parsed.ok) {
+        setError(parsed.errorMessage || "Authentication failed.");
         setLoading(false);
         return;
       }

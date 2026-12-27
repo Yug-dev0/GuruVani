@@ -33,6 +33,7 @@ const COLLECTION_KEYS: Array<keyof SanskritDbSchema> = [
 ];
 
 let writeQueue: Promise<unknown> = Promise.resolve();
+let firebaseStorageMissingUntil = 0;
 
 function assertStorageAvailable(): void {
   if (
@@ -544,18 +545,33 @@ export async function saveUploadedFile(
 
   if (isFirebaseConfigured()) {
     const objectPath = `uploads/${relativePath}`;
-    try {
-      const bucket = getFirebaseBucket();
-      await bucket.file(objectPath).save(buffer, {
-        resumable: false,
-        metadata: {
-          contentType,
-          cacheControl: "private, max-age=3600",
-        },
-      });
-    } catch (storageErr) {
+    let storedInBucket = false;
+    if (Date.now() > firebaseStorageMissingUntil) {
+      try {
+        const bucket = getFirebaseBucket();
+        await bucket.file(objectPath).save(buffer, {
+          resumable: false,
+          metadata: {
+            contentType,
+            cacheControl: "private, max-age=3600",
+          },
+        });
+        storedInBucket = true;
+      } catch (storageErr) {
+        const msg = storageErr instanceof Error ? storageErr.message : String(storageErr);
+        if (/bucket does not exist|not found|404/i.test(msg)) {
+          firebaseStorageMissingUntil = Date.now() + 10 * 60_000;
+        }
+        console.warn(
+          "Firebase Storage bucket unavailable; falling back cleanly:",
+          msg
+        );
+      }
+    }
+
+    if (!storedInBucket && buffer.length <= 700 * 1024) {
       // Spark free plan or unprovisioned Storage bucket: store files <= 700 KB in Firestore cleanly
-      if (buffer.length <= 700 * 1024) {
+      try {
         const docId = relativePath.replace(/\//g, "__");
         await getFirestoreDb()
           .collection("guruvani_files")
@@ -566,13 +582,11 @@ export async function saveUploadedFile(
             dataBase64: buffer.toString("base64"),
             createdAt: new Date().toISOString(),
           });
-      } else {
-        console.warn(
-          "Firebase Storage bucket unavailable; skipping binary file persistence for >700KB upload (AI analysis proceeds cleanly):",
-          storageErr
-        );
+      } catch (fsErr) {
+        console.warn("Firestore file fallback write skipped:", fsErr);
       }
     }
+
     return {
       relativePath,
       publicUrl: `/api/uploads/${relativePath}`,

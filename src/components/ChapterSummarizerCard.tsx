@@ -10,6 +10,11 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { Chapter, TeachingLanguage } from "@/domain/types";
+import {
+  prepareImageForUpload,
+  safeReadJsonResponse,
+  uploadLargePdfViaChunks,
+} from "@/lib/clientUploadPrep";
 
 interface ChapterSummarizerCardProps {
   defaultLanguage: TeachingLanguage;
@@ -26,6 +31,7 @@ export function ChapterSummarizerCard({
     useState<TeachingLanguage>(defaultLanguage);
   const [splitMode, setSplitMode] = useState<"single" | "textbook">("single");
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [justGenerated, setJustGenerated] = useState<Chapter[]>([]);
 
@@ -41,27 +47,66 @@ export function ChapterSummarizerCard({
     }
 
     setError(null);
+    setUploadProgress(null);
     setUploading(true);
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("title", title.trim() || file.name.replace(/\.[^.]+$/, ""));
-      fd.append("language", summaryLang);
-      fd.append("splitMode", splitMode);
+      const effectiveTitle = title.trim() || file.name.replace(/\.[^.]+$/, "");
+      const isPdf =
+        file.type === "application/pdf" ||
+        file.name.toLowerCase().endsWith(".pdf");
+      const DIRECT_UPLOAD_LIMIT = 3.2 * 1024 * 1024;
 
-      const res = await fetch("/api/chapters", {
-        method: "POST",
-        body: fd,
-      });
-      const data = (await res.json()) as {
+      let res: Response;
+      if (isPdf && file.size > DIRECT_UPLOAD_LIMIT) {
+        setUploadProgress("Uploading large PDF securely in chunks (0%)...");
+        const uploaded = await uploadLargePdfViaChunks(file, (pct) => {
+          setUploadProgress(
+            pct < 100
+              ? `Uploading large PDF securely in chunks (${pct}%)...`
+              : "Analyzing uploaded PDF with Gemini AI..."
+          );
+        });
+        res = await fetch("/api/chapters", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fileUri: uploaded.fileUri,
+            fileName: file.name,
+            mimeType: uploaded.mimeType,
+            title: effectiveTitle,
+            language: summaryLang,
+            splitMode,
+          }),
+        });
+      } else {
+        const preparedFile = isPdf
+          ? file
+          : await prepareImageForUpload(file, 1800, 650 * 1024);
+
+        const fd = new FormData();
+        fd.append("file", preparedFile);
+        fd.append("title", effectiveTitle);
+        fd.append("language", summaryLang);
+        fd.append("splitMode", splitMode);
+
+        res = await fetch("/api/chapters", {
+          method: "POST",
+          body: fd,
+        });
+      }
+
+      const parsed = await safeReadJsonResponse<{
         chapter?: Chapter;
         chapters?: Chapter[];
         error?: string;
-      };
-      const created = data.chapters ?? (data.chapter ? [data.chapter] : []);
-      if (!res.ok || created.length === 0) {
-        setError(data.error || "Failed to process uploaded book or chapter.");
-        setUploading(false);
+      }>(res);
+      const created =
+        parsed.data?.chapters ??
+        (parsed.data?.chapter ? [parsed.data.chapter] : []);
+      if (!parsed.ok || created.length === 0) {
+        setError(
+          parsed.errorMessage || "Failed to process uploaded book or chapter."
+        );
         return;
       }
 
@@ -69,9 +114,14 @@ export function ChapterSummarizerCard({
       setTitle("");
       setFile(null);
       onChapterCreated(created);
-    } catch {
-      setError("Upload failed. Please check your connection and try again.");
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : "Upload failed. Please check your connection and try again."
+      );
     } finally {
+      setUploadProgress(null);
       setUploading(false);
     }
   };
@@ -228,7 +278,9 @@ export function ChapterSummarizerCard({
 
       {uploading && (
         <p className="mt-3 text-xs text-[#5c635e]">
-          {splitMode === "textbook"
+          {uploadProgress
+            ? uploadProgress
+            : splitMode === "textbook"
             ? "Uploading your full school textbook PDF and splitting chapters via Gemini AI... this can take 15–30 seconds for large books."
             : "Uploading & analyzing your chapter with Gemini AI..."}
         </p>

@@ -19,6 +19,7 @@ import {
   pauseCalmSpeech,
   resumeCalmSpeech,
   speakCalmlyAsync,
+  unlockCalmAudio,
 } from "@/lib/calmVoice";
 import { BHAGAVAD_GITA_LESSONS, GitaParagraph } from "@/domain/gitaLessons";
 
@@ -166,6 +167,7 @@ export function GitaLessonsSection({ compact = false }: GitaLessonsSectionProps)
   };
 
   const speakChapterOverview = async () => {
+    unlockCalmAudio();
     stopSpeech();
     stopFlagRef.current = false;
     setSpeakingId("overview");
@@ -185,6 +187,7 @@ export function GitaLessonsSection({ compact = false }: GitaLessonsSectionProps)
     para: GitaParagraph,
     mode: "sanskrit" | "hindi" | "both"
   ) => {
+    unlockCalmAudio();
     stopSpeech();
     stopFlagRef.current = false;
     setSpeakingId(para.id);
@@ -208,6 +211,7 @@ export function GitaLessonsSection({ compact = false }: GitaLessonsSectionProps)
   };
 
   const playFullChapter = async () => {
+    unlockCalmAudio();
     stopSpeech();
     stopFlagRef.current = false;
     setPlayingAll(true);

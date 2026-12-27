@@ -5,7 +5,7 @@ import { isUserRateLimited } from "@/lib/cryptoVault";
 import { listChaptersByUser } from "@/repositories/chapterRepository";
 import { processUploadedChapter } from "@/services/chapterService";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 export async function GET() {
   const auth = await requireAuthenticatedUser();
@@ -31,6 +31,46 @@ export async function POST(request: Request) {
   }
 
   try {
+    const contentType = request.headers.get("content-type") || "";
+
+    if (contentType.includes("application/json")) {
+      const body = (await request.json()) as {
+        fileUri?: string;
+        fileName?: string;
+        mimeType?: string;
+        title?: string;
+        language?: string;
+        splitMode?: string;
+      };
+
+      const fileUri = (body.fileUri || "").trim();
+      if (!fileUri || !fileUri.startsWith("https://generativelanguage.googleapis.com/")) {
+        return NextResponse.json(
+          { error: "Valid Gemini fileUri is required for large PDF processing." },
+          { status: 400 }
+        );
+      }
+
+      const preferredLanguage: TeachingLanguage =
+        body.language === "hi" ? "hi" : body.language === "en" ? "en" : user.preferredLanguage;
+      const splitMode = body.splitMode === "textbook" ? "textbook" : "single";
+
+      const result = await processUploadedChapter({
+        user,
+        fileName: (body.fileName || "chapter.pdf").trim(),
+        mimeType: body.mimeType || "application/pdf",
+        pdfFileUri: fileUri,
+        titleHint: (body.title || "").trim(),
+        preferredLanguage,
+        splitMode,
+      });
+
+      return NextResponse.json(
+        { chapter: result.chapter, chapters: result.chapters },
+        { status: 201 }
+      );
+    }
+
     const formData = await request.formData();
     const file = formData.get("file");
     const titleHint = String(formData.get("title") ?? "").trim();

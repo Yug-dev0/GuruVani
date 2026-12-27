@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { CheckCircle2, Circle, Play, Volume2 } from "lucide-react";
-import { speakCalmly } from "@/lib/calmVoice";
+import { speakCalmly, unlockCalmAudio } from "@/lib/calmVoice";
 import { Chapter, TeachingLanguage } from "@/domain/types";
 
 interface LessonPlayerProps {
@@ -23,7 +23,8 @@ export function LessonPlayer({
   const current = lessons[activeIndex] ?? lessons[0];
 
   const speakText = (text: string, langCode: string) => {
-    speakCalmly(text, { langCode, rate: 0.82, pitch: 0.91, volume: 0.85 });
+    unlockCalmAudio();
+    speakCalmly(text, { langCode, rate: 0.88, pitch: 0.91, volume: 0.85 });
   };
 
   if (!current) {

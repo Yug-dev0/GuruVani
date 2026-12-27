@@ -3,7 +3,7 @@ import { apiErrorResponse, requireAuthenticatedUser } from "@/lib/apiAuth";
 import { isUserRateLimited } from "@/lib/cryptoVault";
 import { reanalyzeChapterFullExplanation } from "@/services/chapterService";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 export async function POST(
   _request: Request,

@@ -15,7 +15,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { speakCalmly } from "@/lib/calmVoice";
+import { speakCalmly, unlockCalmAudio } from "@/lib/calmVoice";
 import {
   formatMicDuration,
   useCalmMicRecorder,
@@ -23,6 +23,10 @@ import {
 import { Chapter, QuestionEvaluation, TestAttempt, TestMode } from "@/domain/types";
 import { useGuru } from "@/context/GuruContext";
 import { CameraCapture } from "@/components/CameraCapture";
+import {
+  prepareImageForUpload,
+  safeReadJsonResponse,
+} from "@/lib/clientUploadPrep";
 
 export default function TestsPage() {
   const { language } = useGuru();
@@ -91,16 +95,19 @@ export default function TestsPage() {
           questionCount: 4,
         }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as { test: TestAttempt };
-        setTests((prev) => [data.test, ...prev]);
-        setActiveTestId(data.test.id);
+      const parsed = await safeReadJsonResponse<{ test?: TestAttempt }>(res);
+      if (parsed.ok && parsed.data?.test) {
+        const createdTest = parsed.data.test;
+        setTests((prev) => [createdTest, ...prev]);
+        setActiveTestId(createdTest.id);
         setAnswers({});
         setPaperPhoto(null);
         setPaperNotes("");
         setOralIdx(0);
         setOralTranscript("");
         setOralFeedback(null);
+      } else {
+        setError(parsed.errorMessage || "Could not create test.");
       }
     } finally {
       setGenerating(false);
@@ -138,19 +145,26 @@ export default function TestsPage() {
       fd.append("testId", activeTest.id);
       fd.append("language", language);
       if (paperNotes.trim()) fd.append("notes", paperNotes.trim());
-      if (paperPhoto) fd.append("photo", paperPhoto);
+      if (paperPhoto) {
+        const prepared = await prepareImageForUpload(paperPhoto, 1800, 650 * 1024);
+        fd.append("photo", prepared);
+      }
 
       const res = await fetch("/api/tests/submit-paper", {
         method: "POST",
         body: fd,
       });
-      const data = (await res.json()) as { test?: TestAttempt; error?: string };
-      if (!res.ok || !data.test) {
-        setError(data.error || "Could not grade written paper.");
+      const parsed = await safeReadJsonResponse<{
+        test?: TestAttempt;
+        error?: string;
+      }>(res);
+      if (!parsed.ok || !parsed.data?.test) {
+        setError(parsed.errorMessage || "Could not grade written paper.");
         return;
       }
+      const updatedTest = parsed.data.test;
       setTests((prev) =>
-        prev.map((t) => (t.id === data.test!.id ? data.test! : t))
+        prev.map((t) => (t.id === updatedTest.id ? updatedTest : t))
       );
       setPaperPhoto(null);
       setPaperNotes("");
@@ -194,6 +208,7 @@ export default function TestsPage() {
     if (!activeTest) return;
     const q = activeTest.questions[oralIdx];
     if (!q || !oralTranscript.trim()) return;
+    unlockCalmAudio();
     setSubmitting(true);
     setError(null);
     try {
@@ -207,23 +222,23 @@ export default function TestsPage() {
           language,
         }),
       });
-      const data = (await res.json()) as {
+      const parsed = await safeReadJsonResponse<{
         test?: TestAttempt;
         evaluation?: QuestionEvaluation;
         error?: string;
-      };
-      if (!res.ok || !data.test || !data.evaluation) {
-        setError(data.error || "Could not evaluate voice response.");
+      }>(res);
+      if (!parsed.ok || !parsed.data?.test || !parsed.data?.evaluation) {
+        setError(parsed.errorMessage || "Could not evaluate voice response.");
         return;
       }
+      const updatedTest = parsed.data.test;
+      const evalResult = parsed.data.evaluation;
       setTests((prev) =>
-        prev.map((t) => (t.id === data.test!.id ? data.test! : t))
+        prev.map((t) => (t.id === updatedTest.id ? updatedTest : t))
       );
-      setOralFeedback(data.evaluation);
+      setOralFeedback(evalResult);
       const spokenMsg =
-        language === "hi"
-          ? data.evaluation.feedbackHi
-          : data.evaluation.feedbackEn;
+        language === "hi" ? evalResult.feedbackHi : evalResult.feedbackEn;
       speakPhrase(spokenMsg, 0.95, language === "hi" ? "hi-IN" : "en-IN");
     } finally {
       setSubmitting(false);

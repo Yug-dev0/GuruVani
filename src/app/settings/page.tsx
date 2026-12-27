@@ -24,6 +24,7 @@ export default function SettingsPage() {
   const [envProviders, setEnvProviders] = useState<{
     openrouter?: boolean;
     gemini?: boolean;
+    groq?: boolean;
     openai?: boolean;
   }>({});
   const [saving, setSaving] = useState(false);
@@ -39,6 +40,7 @@ export default function SettingsPage() {
         serverEnvProviders?: {
           openrouter?: boolean;
           gemini?: boolean;
+          groq?: boolean;
           openai?: boolean;
         };
       };
@@ -201,11 +203,14 @@ export default function SettingsPage() {
               Server environment:{" "}
               {envProviders.gemini
                 ? "Google Gemini ✓ "
+                : envProviders.groq
+                ? "Groq ✓ "
                 : envProviders.openrouter
                 ? "OpenRouter ✓ "
                 : envProviders.openai
                 ? "OpenAI ✓ "
                 : "Local Pedagogical Engine"}
+              {envProviders.gemini && envProviders.groq ? "• Groq Backup ✓ " : ""}
               {user?.hasCustomAiKey &&
                 " • Personal API key encrypted (AES-256-GCM) ✓"}
             </p>

@@ -11,6 +11,10 @@ import {
 import { Chapter, HomeworkAssignment } from "@/domain/types";
 import { useGuru } from "@/context/GuruContext";
 import { CameraCapture } from "@/components/CameraCapture";
+import {
+  prepareImageForUpload,
+  safeReadJsonResponse,
+} from "@/lib/clientUploadPrep";
 
 export default function HomeworkPage() {
   const { language } = useGuru();
@@ -67,12 +71,17 @@ export default function HomeworkPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chapterId: selectedChapterId || undefined }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as { homework: HomeworkAssignment };
-        setHomeworkList((prev) => [data.homework, ...prev]);
-        setActiveId(data.homework.id);
+      const parsed = await safeReadJsonResponse<{ homework?: HomeworkAssignment }>(
+        res
+      );
+      if (parsed.ok && parsed.data?.homework) {
+        const createdHw = parsed.data.homework;
+        setHomeworkList((prev) => [createdHw, ...prev]);
+        setActiveId(createdHw.id);
         setPhotoFile(null);
         setNotes("");
+      } else {
+        setError(parsed.errorMessage || "Could not assign new homework.");
       }
     } finally {
       setGenerating(false);
@@ -89,23 +98,27 @@ export default function HomeworkPage() {
       fd.append("homeworkId", activeHw.id);
       fd.append("language", language);
       if (notes.trim()) fd.append("notes", notes.trim());
-      if (photoFile) fd.append("photo", photoFile);
+      if (photoFile) {
+        const prepared = await prepareImageForUpload(photoFile, 1800, 650 * 1024);
+        fd.append("photo", prepared);
+      }
 
       const res = await fetch("/api/homework/submit", {
         method: "POST",
         body: fd,
       });
-      const data = (await res.json()) as {
+      const parsed = await safeReadJsonResponse<{
         homework?: HomeworkAssignment;
         error?: string;
-      };
-      if (!res.ok || !data.homework) {
-        setError(data.error || "Homework check failed.");
+      }>(res);
+      if (!parsed.ok || !parsed.data?.homework) {
+        setError(parsed.errorMessage || "Homework check failed.");
         return;
       }
 
+      const updatedHw = parsed.data.homework;
       setHomeworkList((prev) =>
-        prev.map((h) => (h.id === data.homework!.id ? data.homework! : h))
+        prev.map((h) => (h.id === updatedHw.id ? updatedHw : h))
       );
       setPhotoFile(null);
       setNotes("");

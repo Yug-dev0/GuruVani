@@ -11,7 +11,8 @@ import {
   Trash2,
   Volume2,
 } from "lucide-react";
-import { speakCalmly } from "@/lib/calmVoice";
+import { speakCalmly, unlockCalmAudio } from "@/lib/calmVoice";
+import { safeReadJsonResponse } from "@/lib/clientUploadPrep";
 import { Chapter, TeachingLanguage } from "@/domain/types";
 import { useGuru } from "@/context/GuruContext";
 import { ChapterSummarizerCard } from "@/components/ChapterSummarizerCard";
@@ -125,15 +126,19 @@ export default function ChaptersPage() {
       const res = await fetch(`/api/chapters/${selectedChapter.id}/explain`, {
         method: "POST",
       });
-      const data = (await res.json()) as { chapter?: Chapter; error?: string };
-      if (!res.ok || !data.chapter) {
+      const parsed = await safeReadJsonResponse<{
+        chapter?: Chapter;
+        error?: string;
+      }>(res);
+      if (!parsed.ok || !parsed.data?.chapter) {
         setExplainError(
-          data.error || "Could not generate full chapter explanation."
+          parsed.errorMessage || "Could not generate full chapter explanation."
         );
         return;
       }
+      const updatedChapter = parsed.data.chapter;
       setChapters((prev) =>
-        prev.map((c) => (c.id === data.chapter!.id ? data.chapter! : c))
+        prev.map((c) => (c.id === updatedChapter.id ? updatedChapter : c))
       );
     } catch {
       setExplainError("Network error while generating chapter explanation.");
@@ -143,9 +148,10 @@ export default function ChaptersPage() {
   };
 
   const speakSanskrit = (text: string, langHint: "hi" | "en" = "hi") => {
+    unlockCalmAudio();
     speakCalmly(text, {
       langCode: langHint === "hi" ? "hi-IN" : "en-IN",
-      rate: 0.82,
+      rate: 0.88,
       pitch: 0.91,
       volume: 0.85,
     });

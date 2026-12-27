@@ -67,7 +67,7 @@ export function getServerAiKeyPools(): AiKeyPools {
  * cooling-down keys last so traffic distributes evenly across large pools.
  */
 export function selectRotatedKeys(poolName: string, keys: string[]): string[] {
-  if (keys.length <= 1) return keys;
+  if (keys.length === 0) return [];
   const now = Date.now();
   const startIdx = (roundRobinCursor.get(poolName) ?? 0) % keys.length;
   roundRobinCursor.set(poolName, (startIdx + 1) % keys.length);
@@ -77,9 +77,9 @@ export function selectRotatedKeys(poolName: string, keys: string[]): string[] {
     rotated.push(keys[(startIdx + i) % keys.length]);
   }
 
-  const healthy = rotated.filter((k) => (keyCooldownUntil.get(k) ?? 0) <= now);
-  const cooling = rotated.filter((k) => (keyCooldownUntil.get(k) ?? 0) > now);
-  return [...healthy, ...cooling];
+  // Skip keys currently in 429/401/403 cooldown so we fail over immediately
+  // to healthy keys or the next provider pool without wasting timeout budget.
+  return rotated.filter((k) => (keyCooldownUntil.get(k) ?? 0) <= now);
 }
 
 export function markKeyCooldownIfRateLimited(

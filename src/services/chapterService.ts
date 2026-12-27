@@ -31,48 +31,64 @@ export async function processUploadedChapter(params: {
   user: UserAccount;
   fileName: string;
   mimeType: string;
-  buffer: Buffer;
+  buffer?: Buffer;
+  pdfFileUri?: string;
   titleHint: string;
   preferredLanguage: TeachingLanguage;
   splitMode?: "single" | "textbook";
 }): Promise<{ chapter: Chapter; chapters: Chapter[] }> {
-  const verified = detectVerifiedUploadType(params.buffer, ["pdf", "image"]);
-  if (!verified) {
-    throw new Error(
-      "Unsupported or invalid file contents. Please upload a real PDF or JPG/PNG/WebP chapter photo."
-    );
-  }
-  const isPdf = verified.kind === "pdf";
-  const isImage = verified.kind === "image";
+  let isPdf = false;
+  let isImage = false;
+  let publicFileUrl = "";
 
-  const saved = await saveUploadedFile(
-    params.user.id,
-    "chapters",
-    params.fileName,
-    params.buffer
-  );
+  if (params.buffer && params.buffer.length > 0) {
+    const verified = detectVerifiedUploadType(params.buffer, ["pdf", "image"]);
+    if (!verified) {
+      throw new Error(
+        "Unsupported or invalid file contents. Please upload a real PDF or JPG/PNG/WebP chapter photo."
+      );
+    }
+    isPdf = verified.kind === "pdf";
+    isImage = verified.kind === "image";
+
+    const saved = await saveUploadedFile(
+      params.user.id,
+      "chapters",
+      params.fileName,
+      params.buffer
+    );
+    publicFileUrl = saved.publicUrl;
+  } else if (params.pdfFileUri) {
+    isPdf = true;
+  } else {
+    throw new Error("Please upload a valid PDF or chapter photo.");
+  }
 
   let extractedPdfText = "";
   let pdfPages: string[] = [];
   let pdfBase64: string | undefined;
-  let pdfFileUri: string | undefined;
+  let pdfFileUri: string | undefined = params.pdfFileUri;
   let imageBase64: string | undefined;
   let imageMimeType: string | undefined;
 
   if (isPdf) {
-    const pdfRes = await extractPdfText(params.buffer);
-    extractedPdfText = pdfRes.text;
-    pdfPages = pdfRes.pages;
-    if (params.buffer.length <= 15 * 1024 * 1024) {
-      pdfBase64 = params.buffer.toString("base64");
-    } else {
-      pdfFileUri = await uploadPdfToGeminiFiles(
-        params.user,
-        params.buffer,
-        params.fileName
-      );
+    if (params.buffer && params.buffer.length > 0) {
+      const pdfRes = await extractPdfText(params.buffer);
+      extractedPdfText = pdfRes.text;
+      pdfPages = pdfRes.pages;
+      if (!pdfFileUri) {
+        if (params.buffer.length <= 15 * 1024 * 1024) {
+          pdfBase64 = params.buffer.toString("base64");
+        } else {
+          pdfFileUri = await uploadPdfToGeminiFiles(
+            params.user,
+            params.buffer,
+            params.fileName
+          );
+        }
+      }
     }
-  } else if (isImage) {
+  } else if (isImage && params.buffer) {
     imageBase64 = params.buffer.toString("base64");
     imageMimeType = params.mimeType || "image/jpeg";
   }
@@ -81,8 +97,8 @@ export async function processUploadedChapter(params: {
   const bookTitle =
     params.titleHint.trim() || params.fileName.replace(/\.[^.]+$/, "");
 
-  const isTextbook =
-    isPdf && (params.splitMode === "textbook" || pdfPages.length >= 6);
+  // Strictly respect user's splitMode choice; do not force single-chapter PDFs (>= 6 pages) into textbook splitting
+  const isTextbook = isPdf && params.splitMode === "textbook";
 
   const createdChapters: Chapter[] = [];
 
@@ -109,7 +125,7 @@ export async function processUploadedChapter(params: {
           chapterNumber: chNum,
           sourceType,
           fileName: params.fileName,
-          fileUrl: saved.publicUrl,
+          fileUrl: publicFileUrl,
           mimeType: params.mimeType,
           extractedText: generated.extractedText,
           preferredLanguage: params.preferredLanguage,
@@ -133,7 +149,7 @@ export async function processUploadedChapter(params: {
 
   if (createdChapters.length === 0) {
     const chunks = isTextbook
-      ? splitTextbookIntoChapters(pdfPages, bookTitle, 6)
+      ? splitTextbookIntoChapters(pdfPages, bookTitle, 4)
       : [
           {
             chapterNumber: 1,
@@ -142,46 +158,55 @@ export async function processUploadedChapter(params: {
           },
         ];
 
-    for (const chunk of chunks) {
-      const generated = await analyzeUploadedChapterWithAi({
-        user: params.user,
-        titleHint: chunk.titleHint,
-        fileName: params.fileName,
-        extractedPdfText: chunk.text,
-        pdfBase64,
-        pdfFileUri,
-        imageBase64,
-        imageMimeType,
-        preferredLanguage: params.preferredLanguage,
-      });
+    for (let i = 0; i < chunks.length; i += 2) {
+      const batch = chunks.slice(i, i + 2);
+      const generatedBatch = await Promise.all(
+        batch.map((chunk) => {
+          const hasCleanText = chunk.text.trim().length >= 80;
+          return analyzeUploadedChapterWithAi({
+            user: params.user,
+            titleHint: chunk.titleHint,
+            fileName: params.fileName,
+            extractedPdfText: chunk.text,
+            // Only attach binary PDF if text extraction failed/empty or single-chapter mode
+            pdfBase64: chunks.length === 1 || !hasCleanText ? pdfBase64 : undefined,
+            pdfFileUri: chunks.length === 1 || !hasCleanText ? pdfFileUri : undefined,
+            imageBase64,
+            imageMimeType,
+            preferredLanguage: params.preferredLanguage,
+          }).then((generated) => ({ chunk, generated }));
+        })
+      );
 
-      const chapter = await createChapter({
-        userId: params.user.id,
-        title: generated.title,
-        sanskritTitle: generated.sanskritTitle,
-        bookTitle: chunks.length > 1 ? bookTitle : undefined,
-        chapterNumber: chunk.chapterNumber,
-        sourceType,
-        fileName: params.fileName,
-        fileUrl: saved.publicUrl,
-        mimeType: params.mimeType,
-        extractedText: generated.extractedText,
-        preferredLanguage: params.preferredLanguage,
-        summaries: {
-          en: generated.summaryEn,
-          hi: generated.summaryHi,
-        },
-        fullChapterGuide: generated.fullChapterGuide,
-        shlokas: generated.shlokas,
-        lessons: generated.lessons.map((l, idx) => ({
-          ...l,
-          id: `less-${Date.now()}-${chunk.chapterNumber}-${idx + 1}`,
-          chapterId: "",
-        })),
-        aiEngineUsed: generated.engineUsed,
-      });
+      for (const { chunk, generated } of generatedBatch) {
+        const chapter = await createChapter({
+          userId: params.user.id,
+          title: generated.title,
+          sanskritTitle: generated.sanskritTitle,
+          bookTitle: chunks.length > 1 ? bookTitle : undefined,
+          chapterNumber: chunk.chapterNumber,
+          sourceType,
+          fileName: params.fileName,
+          fileUrl: publicFileUrl,
+          mimeType: params.mimeType,
+          extractedText: generated.extractedText,
+          preferredLanguage: params.preferredLanguage,
+          summaries: {
+            en: generated.summaryEn,
+            hi: generated.summaryHi,
+          },
+          fullChapterGuide: generated.fullChapterGuide,
+          shlokas: generated.shlokas,
+          lessons: generated.lessons.map((l, idx) => ({
+            ...l,
+            id: `less-${Date.now()}-${chunk.chapterNumber}-${idx + 1}`,
+            chapterId: "",
+          })),
+          aiEngineUsed: generated.engineUsed,
+        });
 
-      createdChapters.push(chapter);
+        createdChapters.push(chapter);
+      }
     }
   }
 

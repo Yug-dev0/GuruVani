@@ -33,6 +33,8 @@ interface AiCallInput {
   audioMimeType?: string;
   pdfBase64?: string;
   pdfFileUri?: string;
+  fastMode?: boolean;
+  timeoutMs?: number;
 }
 
 interface AiCallResult {
@@ -127,37 +129,65 @@ async function callOpenAiCompatible(
   return content;
 }
 
+export async function startGeminiResumableUpload(params: {
+  user: UserAccount;
+  fileSize: number;
+  displayName: string;
+  mimeType: string;
+}): Promise<string> {
+  const custom = resolveCustomKeyTarget(params.user);
+  const pools = getServerAiKeyPools();
+  const candidates =
+    custom.provider === "gemini" && custom.apiKey
+      ? [custom.apiKey, ...pools.geminiKeys]
+      : selectRotatedKeys("gemini", pools.geminiKeys);
+
+  const key = candidates[0] || pools.geminiKeys[0];
+  if (!key) {
+    throw new Error(
+      "No Gemini API key is configured to handle large PDF uploads."
+    );
+  }
+
+  const startRes = await fetch(
+    `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(
+      key
+    )}`,
+    {
+      method: "POST",
+      headers: {
+        "X-Goog-Upload-Protocol": "resumable",
+        "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Length": String(params.fileSize),
+        "X-Goog-Upload-Header-Content-Type": params.mimeType,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ file: { display_name: params.displayName } }),
+      signal: AbortSignal.timeout(20_000),
+    }
+  );
+  const uploadUrl = startRes.headers.get("x-goog-upload-url");
+  if (!startRes.ok || !uploadUrl) {
+    const errText = await startRes.text().catch(() => "");
+    throw new Error(
+      `Could not start Gemini resumable upload (${startRes.status}): ${errText.slice(0, 160)}`
+    );
+  }
+  return uploadUrl;
+}
+
 export async function uploadPdfToGeminiFiles(
   user: UserAccount,
   pdfBuffer: Buffer,
   displayName: string
 ): Promise<string | undefined> {
-  const custom = resolveCustomKeyTarget(user);
-  const pools = getServerAiKeyPools();
-  const key =
-    custom.provider === "gemini" ? custom.apiKey : pools.geminiKeys[0];
-  if (!key) return undefined;
-
   try {
-    const startRes = await fetch(
-      `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(
-        key
-      )}`,
-      {
-        method: "POST",
-        headers: {
-          "X-Goog-Upload-Protocol": "resumable",
-          "X-Goog-Upload-Command": "start",
-          "X-Goog-Upload-Header-Content-Length": String(pdfBuffer.length),
-          "X-Goog-Upload-Header-Content-Type": "application/pdf",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ file: { display_name: displayName } }),
-        signal: AbortSignal.timeout(20_000),
-      }
-    );
-    const uploadUrl = startRes.headers.get("x-goog-upload-url");
-    if (!startRes.ok || !uploadUrl) return undefined;
+    const uploadUrl = await startGeminiResumableUpload({
+      user,
+      fileSize: pdfBuffer.length,
+      displayName,
+      mimeType: "application/pdf",
+    });
 
     const upRes = await fetch(uploadUrl, {
       method: "POST",
@@ -222,6 +252,19 @@ async function callGeminiNative(
     model
   )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.3,
+    maxOutputTokens: 32768,
+    responseMimeType: "application/json",
+  };
+  if (input.fastMode !== false) {
+    if (model.includes("gemini-2.5")) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    } else if (model.includes("gemini-3")) {
+      generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+    }
+  }
+
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -230,13 +273,9 @@ async function callGeminiNative(
         parts: [{ text: input.systemPrompt }],
       },
       contents: [{ role: "user", parts }],
-      generationConfig: {
-        temperature: 0.3,
-        maxOutputTokens: 32768,
-        responseMimeType: "application/json",
-      },
+      generationConfig,
     }),
-    signal: AbortSignal.timeout(40_000),
+    signal: AbortSignal.timeout(input.timeoutMs ?? 28_000),
   });
 
   if (!res.ok) {
@@ -603,6 +642,7 @@ ${pdfContextForPrompt}`;
     imageMimeType: params.imageMimeType,
     pdfBase64: params.pdfBase64,
     pdfFileUri: params.pdfFileUri,
+    timeoutMs: 38_000,
   });
 
   const parseChapterAi = (res: AiCallResult | null) => {
@@ -1843,6 +1883,7 @@ ${
 }`,
     pdfBase64: params.pdfBase64,
     pdfFileUri: params.pdfFileUri,
+    timeoutMs: 42_000,
   });
 
   if (!aiRes) return null;
@@ -1958,6 +1999,8 @@ export async function transcribeAudioWithAi(params: {
     user: params.user,
     audioBase64: params.audioBuffer.toString("base64"),
     audioMimeType: params.mimeType,
+    fastMode: true,
+    timeoutMs: 20_000,
     systemPrompt: `You are an accurate multilingual speech transcriber for GuruVani (Sanskrit, Hindi, and English tutor).
 Return ONLY valid JSON: {"transcript": "..."}.
 Rules:
@@ -1968,12 +2011,12 @@ Rules:
 - If there is only silence, background hum, or unintelligible noise with no clear speech, return {"transcript": ""}.`,
     userPrompt: `Primary microphone language preference: ${
       params.micLang === "en-IN" ? "English (with possible Sanskrit words)" : "Sanskrit / Hindi (Devanagari preferred, or English if spoken)"
-    }.${params.contextHint ? `\nExpected topic/phrase context: ${params.contextHint}` : ""}`,
+    }.${params.contextHint ? `\nTopic context: ${params.contextHint}` : ""}`,
   });
 
   if (aiRes) {
     const parsed = extractJsonObject<{ transcript?: string }>(aiRes.text);
-    const geminiText = (parsed?.transcript ?? "").trim();
+    const geminiText = stripOrphanDevanagariMarks((parsed?.transcript ?? "").trim());
     if (geminiText) {
       return {
         transcript: geminiText,
@@ -1988,6 +2031,21 @@ Rules:
     params.user.aiApiKey?.trim().startsWith("gsk_")
       ? [params.user.aiApiKey.trim(), ...pools.groqKeys]
       : pools.groqKeys;
+
+  const isHallucinatedSilence = (txt: string): boolean => {
+    const norm = txt.trim().toLowerCase().replace(/[.!?,।॥\s]+$/g, "");
+    return [
+      "thank you",
+      "thanks for watching",
+      "thank you for watching",
+      "subscribe",
+      "you",
+      "bye",
+      "mbc समाचार",
+      "धन्यवाद",
+      "सब्सक्राइब",
+    ].includes(norm);
+  };
 
   for (const whisperModel of ["whisper-large-v3-turbo", "whisper-large-v3"]) {
     for (const key of selectRotatedKeys("groq-whisper", groqWhisperKeys)) {
@@ -2008,9 +2066,8 @@ Rules:
         );
         fd.append("model", whisperModel);
         fd.append("language", params.micLang === "en-IN" ? "en" : "hi");
-        if (params.contextHint) {
-          fd.append("prompt", params.contextHint.slice(0, 200));
-        }
+        // Generic domain prompt avoids parroting expected oral-test answers on quiet clips
+        fd.append("prompt", "संस्कृत श्लोक, भगवद्गीता, हिन्दी, Sanskrit, Hindi, English");
 
         const wRes = await fetch(
           "https://api.groq.com/openai/v1/audio/transcriptions",
@@ -2018,13 +2075,13 @@ Rules:
             method: "POST",
             headers: { Authorization: `Bearer ${key}` },
             body: fd,
-            signal: AbortSignal.timeout(30_000),
+            signal: AbortSignal.timeout(25_000),
           }
         );
         if (wRes.ok) {
           const data = (await wRes.json()) as { text?: string };
-          const text = (data.text || "").trim();
-          if (text) {
+          const text = stripOrphanDevanagariMarks((data.text || "").trim());
+          if (text && !isHallucinatedSilence(text)) {
             return { transcript: text, engine: `Groq (${whisperModel})` };
           }
         } else {

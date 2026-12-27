@@ -43,8 +43,8 @@ async function synthesizeWithEdgeNeural(
     );
     const prosody =
       style === "sanskrit"
-        ? { rate: "-12%", pitch: "-3Hz", volume: "-5%" }
-        : { rate: "-12%", pitch: "-3Hz", volume: "-5%" };
+        ? { rate: "-8%", pitch: "-2Hz", volume: "-2%" }
+        : { rate: "-8%", pitch: "-2Hz", volume: "-2%" };
 
     const { audioStream } = tts.toStream(
       sanitizeTextForCalmSpeech(text),
@@ -84,7 +84,7 @@ export async function POST(request: Request) {
       style?: "sanskrit" | "hindi" | "english";
     };
 
-    const rawText = (body.text || "").trim().slice(0, 2200);
+    const rawText = (body.text || "").trim().slice(0, 3000);
     if (!rawText) {
       return NextResponse.json({ error: "text is required" }, { status: 400 });
     }

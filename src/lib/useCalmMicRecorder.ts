@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { cancelCalmSpeech } from "./calmVoice";
+import { cancelCalmSpeech, unlockCalmAudio } from "./calmVoice";
+import { safeReadJsonResponse } from "./clientUploadPrep";
 
 export interface UseCalmMicOptions {
   micLang: "hi-IN" | "en-IN";
@@ -10,6 +11,18 @@ export interface UseCalmMicOptions {
   onLivePreview?: (text: string) => void;
   onTranscript: (text: string) => void | Promise<void>;
 }
+
+interface BrowserSpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+  onerror: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+const MAX_RECORDING_SECONDS = 75;
 
 function pickSupportedRecorderMimeType(): string {
   if (typeof MediaRecorder === "undefined") return "";
@@ -70,6 +83,7 @@ export function useCalmMicRecorder({
   micLang,
   language,
   contextHint,
+  onLivePreview,
   onTranscript,
 }: UseCalmMicOptions) {
   const [listening, setListening] = useState(false);
@@ -86,16 +100,39 @@ export function useCalmMicRecorder({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const meterTimerRef = useRef<number | null>(null);
   const startedAtRef = useRef<number>(0);
+  const peakAudioLevelRef = useRef<number>(0);
+  const speechRecRef = useRef<BrowserSpeechRecognitionLike | null>(null);
+  const livePreviewTextRef = useRef<string>("");
 
-  const optionsRef = useRef({ micLang, language, contextHint, onTranscript });
+  const optionsRef = useRef({
+    micLang,
+    language,
+    contextHint,
+    onLivePreview,
+    onTranscript,
+  });
   useEffect(() => {
-    optionsRef.current = { micLang, language, contextHint, onTranscript };
-  }, [micLang, language, contextHint, onTranscript]);
+    optionsRef.current = {
+      micLang,
+      language,
+      contextHint,
+      onLivePreview,
+      onTranscript,
+    };
+  }, [micLang, language, contextHint, onLivePreview, onTranscript]);
 
   const cleanupHardware = useCallback(() => {
     if (meterTimerRef.current !== null) {
       window.clearInterval(meterTimerRef.current);
       meterTimerRef.current = null;
+    }
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // Ignore stop errors
+      }
+      speechRecRef.current = null;
     }
     if (audioCtxRef.current) {
       try {
@@ -133,6 +170,7 @@ export function useCalmMicRecorder({
   }, [cleanupHardware]);
 
   const stopRecording = useCallback(() => {
+    unlockCalmAudio();
     const rec = recorderRef.current;
     if (rec && rec.state !== "inactive") {
       try {
@@ -157,8 +195,11 @@ export function useCalmMicRecorder({
     if (startingRef.current || listening || transcribing) return;
     startingRef.current = true;
     discardRef.current = false;
+    peakAudioLevelRef.current = 0;
+    livePreviewTextRef.current = "";
     setMicError(null);
     cancelCalmSpeech();
+    unlockCalmAudio();
 
     try {
       if (
@@ -221,6 +262,8 @@ export function useCalmMicRecorder({
 
         const blobType = rec.mimeType || mimeType || "audio/webm";
         const audioBlob = new Blob(recordedChunks, { type: blobType });
+        const browserInterim = livePreviewTextRef.current.trim();
+        const peakLevel = peakAudioLevelRef.current;
         setElapsedSeconds(0);
 
         if (audioBlob.size < 400) {
@@ -228,6 +271,15 @@ export function useCalmMicRecorder({
             optionsRef.current.language === "hi"
               ? "आवाज़ बहुत कम थी। माइक दबाने के बाद कृपया स्पष्ट बोलें और फिर बंद करें।"
               : "Recording was too short. Tap Speak, say your Sanskrit or Hindi question, then tap Done."
+          );
+          return;
+        }
+
+        if (peakLevel < 0.012 && !browserInterim && audioBlob.size < 4000) {
+          setMicError(
+            optionsRef.current.language === "hi"
+              ? "माइक्रोफ़ोन से कोई स्पष्ट आवाज़ नहीं मिली। कृपया माइक चेक करें और थोड़ा तेज़ बोलें।"
+              : "No audio signal was detected from your microphone. Check your input device and speak a bit louder."
           );
           return;
         }
@@ -245,28 +297,23 @@ export function useCalmMicRecorder({
           if (optionsRef.current.contextHint) {
             fd.append("contextHint", optionsRef.current.contextHint);
           }
+          if (browserInterim) {
+            fd.append("browserTranscript", browserInterim);
+          }
 
           const res = await fetch("/api/voice/transcribe", {
             method: "POST",
             body: fd,
           });
-          const rawText = await res.text();
-          let data: {
+          const parsed = await safeReadJsonResponse<{
             transcript?: string;
             engine?: string;
             error?: string;
-          } = {};
-          if (rawText) {
-            try {
-              data = JSON.parse(rawText) as typeof data;
-            } catch {
-              data = {};
-            }
-          }
+          }>(res);
 
-          if (!res.ok) {
+          if (!parsed.ok) {
             setMicError(
-              data.error ||
+              parsed.errorMessage ||
                 (optionsRef.current.language === "hi"
                   ? `आवाज़ ट्रांसक्रिप्शन त्रुटि (HTTP ${res.status})। कृपया पुनः प्रयास करें।`
                   : `Voice transcription error (HTTP ${res.status}). Please try again.`)
@@ -274,10 +321,10 @@ export function useCalmMicRecorder({
             return;
           }
 
-          const text = (data.transcript || "").trim();
+          const text = (parsed.data?.transcript || "").trim();
           if (!text) {
             setMicError(
-              data.engine === "none"
+              parsed.data?.engine === "none"
                 ? optionsRef.current.language === "hi"
                   ? "वॉइस ट्रांसक्रिप्शन के लिए Settings में Gemini API key जोड़ें।"
                   : "Add your Gemini API key in Settings to enable multilingual voice transcription."
@@ -300,7 +347,48 @@ export function useCalmMicRecorder({
         }
       };
 
-      // Live audio level meter + timer (kept in try/catch so AudioContext issues never stop recording)
+      // Optional live SpeechRecognition interim preview (does not affect authoritative audio upload)
+      if (optionsRef.current.onLivePreview) {
+        try {
+          const SpeechRecCtor =
+            (
+              window as unknown as {
+                SpeechRecognition?: new () => BrowserSpeechRecognitionLike;
+                webkitSpeechRecognition?: new () => BrowserSpeechRecognitionLike;
+              }
+            ).SpeechRecognition ||
+            (
+              window as unknown as {
+                webkitSpeechRecognition?: new () => BrowserSpeechRecognitionLike;
+              }
+            ).webkitSpeechRecognition;
+
+          if (SpeechRecCtor) {
+            const sr = new SpeechRecCtor();
+            sr.lang = optionsRef.current.micLang;
+            sr.continuous = true;
+            sr.interimResults = true;
+            sr.onresult = (ev) => {
+              let combined = "";
+              for (let i = 0; i < ev.results.length; i++) {
+                const seg = ev.results[i]?.[0]?.transcript;
+                if (seg) combined += (combined ? " " : "") + seg.trim();
+              }
+              if (combined) {
+                livePreviewTextRef.current = combined;
+                optionsRef.current.onLivePreview?.(combined);
+              }
+            };
+            sr.onerror = () => undefined;
+            sr.start();
+            speechRecRef.current = sr;
+          }
+        } catch {
+          speechRecRef.current = null;
+        }
+      }
+
+      // Live audio level meter + timer + max duration guard
       startedAtRef.current = Date.now();
       setElapsedSeconds(0);
       let analyser: AnalyserNode | null = null;
@@ -336,7 +424,13 @@ export function useCalmMicRecorder({
             const dev = Math.abs(samples[i] - 128) / 128;
             if (dev > peak) peak = dev;
           }
+          if (peak > peakAudioLevelRef.current) {
+            peakAudioLevelRef.current = peak;
+          }
           setAudioLevel(Math.min(1, peak * 2.5));
+        }
+        if (secs >= MAX_RECORDING_SECONDS) {
+          stopRecording();
         }
       }, 100);
 
@@ -349,7 +443,7 @@ export function useCalmMicRecorder({
     } finally {
       startingRef.current = false;
     }
-  }, [cleanupHardware, listening, transcribing]);
+  }, [cleanupHardware, listening, stopRecording, transcribing]);
 
   const toggleRecording = useCallback(() => {
     if (listening) {

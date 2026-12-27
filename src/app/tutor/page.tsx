@@ -10,11 +10,16 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { cancelCalmSpeech, speakCalmlyAsync } from "@/lib/calmVoice";
+import {
+  cancelCalmSpeech,
+  speakCalmlyAsync,
+  unlockCalmAudio,
+} from "@/lib/calmVoice";
 import {
   formatMicDuration,
   useCalmMicRecorder,
 } from "@/lib/useCalmMicRecorder";
+import { safeReadJsonResponse } from "@/lib/clientUploadPrep";
 import { Chapter, VoiceSession } from "@/domain/types";
 import { useGuru } from "@/context/GuruContext";
 
@@ -85,6 +90,7 @@ export default function VerbalTutorPage() {
   }, [activeSession?.turns.length]);
 
   const speakReply = async (turnId: string, text: string, lang: "en" | "hi") => {
+    unlockCalmAudio();
     if (speakingTurnId === turnId) {
       cancelCalmSpeech();
       setSpeakingTurnId(null);
@@ -109,6 +115,7 @@ export default function VerbalTutorPage() {
   const sendMessage = async (textToSend: string) => {
     const msg = textToSend.trim();
     if (!msg || sending) return;
+    unlockCalmAudio();
     setSending(true);
     setChatError(null);
     setInputText("");
@@ -123,18 +130,13 @@ export default function VerbalTutorPage() {
           language,
         }),
       });
-      const rawText = await res.text();
-      let data: { session?: VoiceSession; error?: string } = {};
-      if (rawText) {
-        try {
-          data = JSON.parse(rawText) as typeof data;
-        } catch {
-          data = {};
-        }
-      }
+      const parsed = await safeReadJsonResponse<{
+        session?: VoiceSession;
+        error?: string;
+      }>(res);
 
-      if (res.ok && data.session) {
-        const updatedSession = data.session;
+      if (parsed.ok && parsed.data?.session) {
+        const updatedSession = parsed.data.session;
         setSessions((prev) => {
           const exists = prev.some((s) => s.id === updatedSession.id);
           return exists
@@ -151,7 +153,7 @@ export default function VerbalTutorPage() {
       } else {
         setInputText((prev) => prev || msg);
         setChatError(
-          data.error ||
+          parsed.errorMessage ||
             `Could not send your message to Acharya (HTTP ${res.status}).`
         );
       }
@@ -180,6 +182,9 @@ export default function VerbalTutorPage() {
     contextHint: selectedChapter
       ? `Sanskrit chapter: ${selectedChapter.title}`
       : "Sanskrit, Hindi, or English study question",
+    onLivePreview: (preview) => {
+      setInputText(preview);
+    },
     onTranscript: async (spokenText) => {
       setInputText(spokenText);
       await sendMessage(spokenText);

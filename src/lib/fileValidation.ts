@@ -15,7 +15,8 @@ const MAGIC_SIGNATURES: Array<{
     kind: "pdf",
     mime: "application/pdf",
     ext: ".pdf",
-    match: (b) => b.length >= 5 && b.subarray(0, 5).toString("ascii") === "%PDF-",
+    // Per PDF spec, %PDF- header may appear after leading bytes/BOM within the first 1024 bytes
+    match: (b) => b.length >= 5 && b.subarray(0, 1024).includes("%PDF-"),
   },
   {
     kind: "image",
